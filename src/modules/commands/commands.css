@@ -1,0 +1,9 @@
+.command-palette { max-height:75vh; display:flex; flex-direction:column; }
+.command-list { overflow-y:auto; }
+.command-list button { width:100%; display:flex; text-align:left; justify-content:space-between; gap:12px; background:transparent; border-color:transparent; padding:12px; }
+.command-list small { color:#8b9cb2; }
+.command-confirm { padding:15px; overflow-y:auto; }
+.command-confirm code,.command-confirm pre { display:block; white-space:pre-wrap; overflow-wrap:anywhere; background:#0d141e; color:#bfd7f0; padding:12px; border-radius:5px; font-size:11px; }
+.command-confirm pre { max-height:30vh; overflow:auto; }
+.command-confirm p { margin:12px 0; }
+.command-actions { display:flex; gap:10px; }

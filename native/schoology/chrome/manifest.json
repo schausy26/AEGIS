@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "AEGIS Schoology Reader",
+  "version": "0.2.0",
+  "permissions": [
+    "storage",
+    "alarms",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://example.schoology.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

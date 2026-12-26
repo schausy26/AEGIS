@@ -1,0 +1,3 @@
+import Darwin
+
+BridgeAppMain.run()

@@ -1,0 +1,100 @@
+use std::path::Path;
+use sysinfo::Disks;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveStatus {
+    id: &'static str,
+    name: &'static str,
+    role: &'static str,
+    mount_point: &'static str,
+    mounted: bool,
+    total_bytes: u64,
+    used_bytes: u64,
+    available_bytes: u64,
+    usage_percent: f64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStatus {
+    drives: Vec<DriveStatus>,
+    warnings: Vec<String>,
+}
+
+fn inspect_drive(
+    disks: &Disks,
+    id: &'static str,
+    name: &'static str,
+    role: &'static str,
+    mount_point: &'static str,
+) -> DriveStatus {
+    let disk = disks
+        .iter()
+        .find(|disk| disk.mount_point() == Path::new(mount_point));
+
+    let (mounted, total, available) = match disk {
+        Some(disk) => (
+            true,
+            disk.total_space(),
+            disk.available_space(),
+        ),
+        None => (false, 0, 0),
+    };
+
+    let used = total.saturating_sub(available);
+    let percent = if total > 0 {
+        used as f64 / total as f64 * 100.0
+    } else {
+        0.0
+    };
+
+    DriveStatus {
+        id,
+        name,
+        role,
+        mount_point,
+        mounted,
+        total_bytes: total,
+        used_bytes: used,
+        available_bytes: available,
+        usage_percent: percent,
+    }
+}
+
+#[tauri::command]
+pub fn get_storage_status() -> StorageStatus {
+    let disks = Disks::new_with_refreshed_list();
+
+    let drives = vec![
+        inspect_drive(
+            &disks,
+            "internal",
+            "Macintosh HD",
+            "System and applications",
+            "/",
+        ),
+        inspect_drive(
+            &disks,
+            "core",
+            "AEGIS-CORE",
+            "Active development and AI",
+            "/Volumes/AEGIS-CORE",
+        ),
+        inspect_drive(
+            &disks,
+            "vault",
+            "AEGIS-VAULT",
+            "Backups and archives",
+            "/Volumes/AEGIS-VAULT",
+        ),
+    ];
+
+    let warnings = drives
+        .iter()
+        .filter(|drive| !drive.mounted)
+        .map(|drive| format!("{} is not mounted", drive.name))
+        .collect();
+
+    StorageStatus { drives, warnings }
+}

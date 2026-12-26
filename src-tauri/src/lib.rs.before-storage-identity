@@ -1,0 +1,151 @@
+mod hammerspoon_bridge;
+mod app_launcher;
+mod network_inventory;
+mod hardware;
+mod memory_diagnostics;
+mod battery;
+mod storage_intelligence;
+mod storage_explorer;
+mod storage_analysis;
+mod file_type_intelligence;
+mod duplicate_detection;
+
+use std::sync::Mutex;
+use std::time::Instant;
+use sysinfo::{Disks, Networks, System};
+use tauri::State;
+
+struct Telemetry {
+    system: System,
+    networks: Networks,
+    previous_sample: Instant,
+}
+
+struct TelemetryState(Mutex<Telemetry>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemStats {
+    cpu_percent: f32,
+    cpu_cores: Vec<f32>,
+    memory_used_gb: f64,
+    memory_total_gb: f64,
+    memory_percent: f64,
+    disk_used_gb: f64,
+    disk_total_gb: f64,
+    disk_percent: f64,
+    network_interface: Option<String>,
+    network_received_bytes: u64,
+    network_transmitted_bytes: u64,
+    sample_seconds: f64,
+}
+
+#[tauri::command]
+fn get_system_stats(state: State<'_, TelemetryState>) -> Result<SystemStats, String> {
+    let mut telemetry = state.0.lock().map_err(|e| e.to_string())?;
+
+    telemetry.system.refresh_cpu_usage();
+    telemetry.system.refresh_memory();
+    telemetry.networks.refresh(true);
+
+    let sample_seconds = telemetry.previous_sample.elapsed().as_secs_f64();
+    telemetry.previous_sample = Instant::now();
+
+    let cpus = telemetry.system.cpus();
+    let cpu_percent = if cpus.is_empty() {
+        0.0
+    } else {
+        cpus.iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpus.len() as f32
+    };
+
+    let memory_used = telemetry.system.used_memory();
+    let memory_total = telemetry.system.total_memory();
+
+    let disks = Disks::new_with_refreshed_list();
+    let root_disk = disks.iter().find(|disk| {
+        disk.mount_point().to_string_lossy() == "/"
+    });
+
+    let (disk_total, disk_available) = match root_disk {
+        Some(disk) => (disk.total_space(), disk.available_space()),
+        None => (0, 0),
+    };
+
+    // Find the current default-route network interface on macOS.
+    let primary_interface = std::process::Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()
+        .filter(|result| result.status.success())
+        .and_then(|result| {
+            let output = String::from_utf8_lossy(&result.stdout);
+            output.lines()
+                .find_map(|line| line.trim().strip_prefix("interface:"))
+                .map(|name| name.trim().to_string())
+        });
+
+    // Monitor only the primary interface, avoiding aggregation
+    // across loopback, tunnels and other virtual interfaces.
+    let primary_network = primary_interface.as_ref().and_then(|name| {
+        telemetry.networks.iter()
+            .find(|(interface, _)| *interface == name)
+            .map(|(_, network)| network)
+    });
+
+    let network_received = primary_network
+        .map(|network| network.received())
+        .unwrap_or(0);
+
+    let network_transmitted = primary_network
+        .map(|network| network.transmitted())
+        .unwrap_or(0);
+
+    const GB: f64 = 1_073_741_824.0;
+
+    let cpu_cores: Vec<f32> = cpus
+        .iter()
+        .map(|cpu| cpu.cpu_usage())
+        .collect();
+
+    Ok(SystemStats {
+        cpu_percent,
+        cpu_cores,
+        memory_used_gb: memory_used as f64 / GB,
+        memory_total_gb: memory_total as f64 / GB,
+        memory_percent: if memory_total > 0 {
+            memory_used as f64 * 100.0 / memory_total as f64
+        } else {
+            0.0
+        },
+        disk_used_gb: (disk_total - disk_available) as f64 / GB,
+        disk_total_gb: disk_total as f64 / GB,
+        disk_percent: if disk_total > 0 {
+            (disk_total - disk_available) as f64 * 100.0 / disk_total as f64
+        } else {
+            0.0
+        },
+        network_interface: primary_interface,
+        network_received_bytes: network_received,
+        network_transmitted_bytes: network_transmitted,
+        sample_seconds,
+    })
+}
+
+#[tauri::command]
+fn greet(name: &str) -> String {
+    format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(TelemetryState(Mutex::new(Telemetry {
+            system: System::new_all(),
+            networks: Networks::new_with_refreshed_list(),
+            previous_sample: Instant::now(),
+        })))
+        .invoke_handler(tauri::generate_handler![greet, get_system_stats, battery::get_battery_stats, memory_diagnostics::get_memory_diagnostics, hardware::get_hardware_info, network_inventory::get_network_inventory, app_launcher::launch_application, hammerspoon_bridge::run_automation, storage_intelligence::get_storage_status, storage_explorer::scan_storage_folder, storage_analysis::analyze_storage_folder, file_type_intelligence::analyze_file_types, duplicate_detection::find_duplicate_files])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -1,0 +1,230 @@
+use serde::Serialize;
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlResult {
+    service: String,
+    action: String,
+    message: String,
+}
+
+fn port_open(port: u16) -> bool {
+    let timeout = Duration::from_millis(250);
+    [
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+    ]
+    .iter()
+    .any(|address| TcpStream::connect_timeout(address, timeout).is_ok())
+}
+
+fn port_owner(port: u16) -> Result<Option<(i32, String)>, String> {
+    let output = Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP", "-t",
+            &format!("-iTCP:{port}"),
+            "-sTCP:LISTEN",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+
+    if !output.status.success() {
+        return Ok(None);
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let pids: Vec<i32> = text.lines()
+        .filter_map(|line| line.trim().parse::<i32>().ok())
+        .collect();
+
+    if pids.len() != 1 {
+        return Err("Cannot uniquely identify service process".into());
+    }
+
+    let pid = pids[0];
+
+    let result = Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .map_err(|e| e.to_string())?;
+
+    if !result.status.success() {
+        return Err("Unable to inspect service process".into());
+    }
+
+    Ok(Some((
+        pid,
+        String::from_utf8_lossy(&result.stdout).trim().to_string(),
+    )))
+}
+
+fn verify_gods_eye_owner() -> Result<Option<i32>, String> {
+    let owner = port_owner(4173)?;
+
+    match owner {
+        None => Ok(None),
+        Some((pid, command)) => {
+            let expected = format!(
+                "{}/gods-eye-view/node_modules/vite/bin/vite.js",
+                std::env::var("HOME").map_err(|e| e.to_string())?
+            );
+
+            if command.contains(&expected)
+                && command.contains("--port 4173")
+                && command.contains("--host 127.0.0.1")
+            {
+                Ok(Some(pid))
+            } else {
+                Err("Port 4173 belongs to an unexpected process".into())
+            }
+        }
+    }
+}
+
+fn launch_gods_eye() -> Result<String, String> {
+    if verify_gods_eye_owner()?.is_some() {
+        return Ok("God's Eye View is already running".into());
+    }
+
+    if port_open(4173) {
+        return Err("Port 4173 is occupied by an unknown process".into());
+    }
+
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let project = Path::new(&home).join("gods-eye-view");
+
+    if !project.join("node_modules/vite/bin/vite.js").is_file() {
+        return Err("God's Eye View development files not found".into());
+    }
+
+    let log = Path::new(&home).join("Library/Logs/aegis-gods-eye.log");
+
+    let script = format!(
+        "cd \"$1\" && exec /usr/local/bin/node ./node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4173 --strictPort >> \"$2\" 2>&1"
+    );
+
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .arg("aegis-gods-eye")
+        .arg(project)
+        .arg(log)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Unable to start God's Eye View: {e}"))?;
+
+    Ok("God's Eye View launch requested".into())
+}
+
+fn stop_gods_eye() -> Result<String, String> {
+    let pid = match verify_gods_eye_owner()? {
+        Some(pid) => pid,
+        None => return Ok("God's Eye View is already stopped".into()),
+    };
+
+    let status = Command::new("/bin/kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .map_err(|e| format!("Unable to stop service: {e}"))?;
+
+    if !status.success() {
+        return Err("Graceful termination request failed".into());
+    }
+
+    Ok("God's Eye View graceful stop requested".into())
+}
+
+fn open_gods_eye() -> Result<String, String> {
+    if verify_gods_eye_owner()?.is_none() {
+        return Err("God's Eye View is not running".into());
+    }
+
+    let status = Command::new("/usr/bin/open")
+        .arg("http://127.0.0.1:4173")
+        .status()
+        .map_err(|e| e.to_string())?;
+
+    if !status.success() {
+        return Err("Unable to open God's Eye View".into());
+    }
+
+    Ok("God's Eye View opened in browser".into())
+}
+
+fn launch_ollama() -> Result<String, String> {
+    let drive = Path::new("/Volumes/AEGIS-CORE");
+
+    crate::storage_identity::verify_drive("core")?;
+
+    if !drive.join("AI-Models/Ollama").is_dir() {
+        return Err("External Ollama model directory missing".into());
+    }
+
+    if port_open(11434) {
+        return Ok("Port 11434 is already listening; no launch attempted".into());
+    }
+
+    let status = Command::new("/usr/bin/open")
+        .args(["-a", "/Applications/Ollama.app"])
+        .status()
+        .map_err(|e| e.to_string())?;
+
+    if !status.success() {
+        return Err("Unable to open Ollama".into());
+    }
+
+    Ok("Ollama launch requested".into())
+}
+
+fn control(service: String, action: String) -> Result<ControlResult, String> {
+    let message = match (service.as_str(), action.as_str()) {
+        ("gods-eye", "start") => launch_gods_eye()?,
+        ("gods-eye", "stop") => stop_gods_eye()?,
+        ("gods-eye", "restart") => {
+            stop_gods_eye()?;
+            if port_open(4173) {
+                return Err(
+                    "Previous process has not released port 4173. Try again.".into()
+                );
+            }
+            launch_gods_eye()?
+        }
+        ("gods-eye", "open") => open_gods_eye()?,
+
+        ("ollama", "start") => launch_ollama()?,
+        ("ollama", "open") => {
+            let status = Command::new("/usr/bin/open")
+                .args(["-a", "/Applications/Ollama.app"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("Unable to open Ollama".into());
+            }
+            "Ollama application opened".into()
+        }
+
+        _ => return Err("Service action is not approved".into()),
+    };
+
+    Ok(ControlResult {
+        service,
+        action,
+        message,
+    })
+}
+
+#[tauri::command]
+pub async fn control_service(
+    service: String,
+    action: String,
+) -> Result<ControlResult, String> {
+    tauri::async_runtime::spawn_blocking(move || control(service, action))
+        .await
+        .map_err(|e| e.to_string())?
+}

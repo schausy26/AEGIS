@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "AEGIS Crimson Reader",
+  "version": "0.1.0",
+  "description": "Click on the Crimson Hour dashboard to start or stop read-only refreshes of that tab.",
+  "permissions": ["nativeMessaging", "scripting"],
+  "host_permissions": ["https://example.studentsupporttime.com/*"],
+  "action": { "default_title": "Start or stop refreshing this Crimson dashboard" },
+  "background": { "service_worker": "worker.mjs", "type": "module" }
+}

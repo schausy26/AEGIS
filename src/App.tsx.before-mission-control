@@ -1,0 +1,2019 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Activity, AppWindow, ArrowUpRight, Bell, Bot, BatteryCharging,
+  BrainCircuit, Check, ChevronRight, Clock3, Cpu,
+  Database, FolderSearch, Globe2, HardDrive,
+  LayoutDashboard, LockKeyhole, Monitor,
+  Network, Radio, Search, Send, Settings2,
+  Shield, Terminal, Wifi, Zap
+} from "lucide-react";
+import {
+  Area, AreaChart, CartesianGrid, ResponsiveContainer,
+  Tooltip, XAxis, YAxis
+} from "recharts";
+import "./App.css";
+
+const pages = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "systems", label: "System Intelligence", icon: Activity },
+  { id: "storage", label: "Storage Intelligence", icon: HardDrive },
+  { id: "ai", label: "AI Core", icon: BrainCircuit },
+  { id: "automation", label: "Automations", icon: Zap },
+  { id: "network", label: "Network Operations", icon: Network },
+  { id: "files", label: "File Intelligence", icon: FolderSearch },
+  { id: "workspaces", label: "Workspaces", icon: AppWindow },
+  { id: "settings", label: "Settings", icon: Settings2 },
+] as const;
+
+type Page = typeof pages[number]["id"];
+
+type StorageDrive = {
+  id: string;
+  name: string;
+  role: string;
+  mountPoint: string;
+  mounted: boolean;
+  identityVerified: boolean;
+  volumeUuid: string | null;
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  usagePercent: number;
+};
+
+type StorageStatus = {
+  drives: StorageDrive[];
+  warnings: string[];
+};
+
+
+type FileTypeCategory = {
+  name: string;
+  bytes: number;
+  count: number;
+};
+
+type DuplicateGroup = {
+  sizeBytes: number;
+  files: string[];
+  sha256: string;
+  potentialSavingsBytes: number;
+};
+
+type DuplicateReport = {
+  groups: DuplicateGroup[];
+  filesExamined: number;
+  filesHashed: number;
+  bytesHashed: number;
+  potentialSavingsBytes: number;
+  complete: boolean;
+};
+
+type FileTypeReport = {
+  categories: FileTypeCategory[];
+  filesScanned: number;
+  totalBytes: number;
+  complete: boolean;
+};
+
+type ExplorerEntry = {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+};
+
+type FolderSizeResult = {
+  name: string;
+  relativePath: string;
+  sizeBytes: number;
+  isDirectory: boolean;
+  complete: boolean;
+};
+
+type StorageAnalysis = {
+  folders: FolderSizeResult[];
+  scannedEntries: number;
+  complete: boolean;
+  warning: string | null;
+};
+
+type ExplorerResult = {
+  root: string;
+  entries: ExplorerEntry[];
+  scannedEntries: number;
+  truncated: boolean;
+};
+
+type NetworkAdapter = {
+  name: string;
+  category: string;
+  isPrimary: boolean;
+  isUp: boolean | null;
+  linkActive: boolean | null;
+  totalReceivedBytes: number;
+  totalTransmittedBytes: number;
+};
+
+type HardwareInfo = {
+  processor: string;
+  performanceCores: number | null;
+  efficiencyCores: number | null;
+  cycleCount: number | null;
+  designCapacityMah: number | null;
+  maximumCapacityMah: number | null;
+  estimatedBatteryHealthPercent: number | null;
+  permanentFailureStatus: number | null;
+};
+
+type MemoryDiagnostics = {
+  swapUsedGb: number | null;
+  swapTotalGb: number | null;
+  compressedGb: number | null;
+  freePercentage: number | null;
+};
+
+type BatteryStats = {
+  percentage: number;
+  powerSource: string;
+  status: string;
+  timeRemaining: string | null;
+};
+
+type SystemStats = {
+  cpuPercent: number;
+  cpuCores: number[];
+  memoryUsedGb: number;
+  memoryTotalGb: number;
+  memoryPercent: number;
+  diskUsedGb: number;
+  diskTotalGb: number;
+  diskPercent: number;
+  networkInterface: string | null;
+  networkReceivedBytes: number;
+  networkTransmittedBytes: number;
+  sampleSeconds: number;
+};
+
+type HistoryPoint = {
+  time: string;
+  cpu: number;
+  memory: number;
+  download: number;
+  upload: number;
+};
+
+const applications = [
+  { id: "gods-eye-view", name: "God's Eye View", detail: "Geospatial operations", icon: Globe2 },
+  { id: "claude", name: "Claude", detail: "Cloud AI assistant", icon: Bot },
+  { id: "safari", name: "Safari", detail: "Web browser", icon: Search },
+  { id: "reaper", name: "REAPER", detail: "Audio production", icon: Radio },
+];
+
+const workspaces = [
+  { name: "School Mode", desc: "Study tools and documents", icon: Database },
+  { name: "Research Mode", desc: "Browser and intelligence tools", icon: Globe2 },
+  { name: "Audio Studio", desc: "Recording and production", icon: Radio },
+  { name: "Deep Focus", desc: "Distraction-free workspace", icon: LockKeyhole },
+];
+
+function App() {
+  const [page, setPage] = useState<Page>("overview");
+  const [explorerDrive, setExplorerDrive] = useState<"core" | "vault">("core");
+  const [explorerPath, setExplorerPath] = useState("");
+  const [explorerData, setExplorerData] = useState<ExplorerResult | null>(null);
+  const [explorerError, setExplorerError] = useState<string | null>(null);
+  const [explorerLoading, setExplorerLoading] = useState(false);
+  const [folderAnalysis, setFolderAnalysis] = useState<StorageAnalysis | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [fileTypes, setFileTypes] = useState<FileTypeReport | null>(null);
+  const [fileTypeLoading, setFileTypeLoading] = useState(false);
+  const [fileTypeError, setFileTypeError] = useState<string | null>(null);
+  const fileTypeRequestRef = useRef(0);
+  const [duplicateReport, setDuplicateReport] =
+    useState<DuplicateReport | null>(null);
+  const [duplicateLoading, setDuplicateLoading] = useState(false);
+  const [duplicateError, setDuplicateError] = useState<string | null>(null);
+  const duplicateRequestRef = useRef(0);
+  const duplicateBusyRef = useRef(false);
+  const [duplicateVisibleCount, setDuplicateVisibleCount] = useState(10);
+
+
+  useEffect(() => {
+    duplicateRequestRef.current += 1;
+    setDuplicateReport(null);
+    setDuplicateError(null);
+    setDuplicateLoading(false);
+  }, [explorerDrive, explorerPath]);
+
+  async function scanDuplicates() {
+    if (duplicateBusyRef.current) return;
+
+    duplicateBusyRef.current = true;
+    const request = ++duplicateRequestRef.current;
+    const drive = explorerDrive;
+    const path = explorerPath;
+
+    setDuplicateVisibleCount(10);
+    setDuplicateLoading(true);
+    setDuplicateError(null);
+    setDuplicateReport(null);
+
+    try {
+      const result = await invoke<DuplicateReport>(
+        "find_duplicate_files",
+        { drive, relativePath: path }
+      );
+
+      if (request === duplicateRequestRef.current) {
+        setDuplicateReport(result);
+      }
+    } catch (error) {
+      if (request === duplicateRequestRef.current) {
+        setDuplicateError(String(error));
+      }
+    } finally {
+      duplicateBusyRef.current = false;
+      if (request === duplicateRequestRef.current) {
+        setDuplicateLoading(false);
+      }
+    }
+  }
+
+
+
+  async function analyzeCurrentFileTypes() {
+    if (fileTypeLoading) return;
+
+    const request = ++fileTypeRequestRef.current;
+    const drive = explorerDrive;
+    const path = explorerPath;
+
+    setFileTypeLoading(true);
+    setFileTypeError(null);
+    setFileTypes(null);
+
+    try {
+      const result = await invoke<FileTypeReport>(
+        "analyze_file_types",
+        { drive, relativePath: path }
+      );
+
+      if (request === fileTypeRequestRef.current) {
+        setFileTypes(result);
+      }
+    } catch (error) {
+      if (request === fileTypeRequestRef.current) {
+        setFileTypeError(String(error));
+      }
+    } finally {
+      if (request === fileTypeRequestRef.current) {
+        setFileTypeLoading(false);
+      }
+    }
+  }
+
+  const analysisRequestRef = useRef(0);
+
+  const treemapColors = [
+    "#20c5d6", "#1795ae", "#187c96",
+    "#315b79", "#427d87", "#4d728f",
+    "#376078", "#27576a", "#56808c"
+  ];
+
+  function formatStorageSize(bytes: number) {
+    if (bytes >= 1024 ** 3) return `${(bytes / (1024 ** 3)).toFixed(2)} GiB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / (1024 ** 2)).toFixed(1)} MiB`;
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+
+  useEffect(() => {
+    fileTypeRequestRef.current += 1;
+    setFileTypes(null);
+    setFileTypeError(null);
+    setFileTypeLoading(false);
+
+    analysisRequestRef.current += 1;
+    setFolderAnalysis(null);
+    setAnalysisError(null);
+    setAnalysisLoading(false);
+  }, [explorerDrive, explorerPath]);
+
+  async function analyzeCurrentFolder() {
+    if (analysisLoading) return;
+
+    const request = ++analysisRequestRef.current;
+    const drive = explorerDrive;
+    const path = explorerPath;
+
+    setAnalysisLoading(true);
+    setAnalysisError(null);
+    setFolderAnalysis(null);
+
+    try {
+      const result = await invoke<StorageAnalysis>(
+        "analyze_storage_folder",
+        { drive, relativePath: path }
+      );
+
+      if (request === analysisRequestRef.current) {
+        setFolderAnalysis(result);
+      }
+    } catch (error) {
+      if (request === analysisRequestRef.current) {
+        setAnalysisError(String(error));
+      }
+    } finally {
+      if (request === analysisRequestRef.current) {
+        setAnalysisLoading(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (page !== "storage") return;
+
+    let active = true;
+    setExplorerLoading(true);
+    setExplorerData(null);
+    setExplorerError(null);
+
+    void invoke<ExplorerResult>("scan_storage_folder", {
+      drive: explorerDrive,
+      relativePath: explorerPath
+    }).then(result => {
+      if (active) setExplorerData(result);
+    }).catch(error => {
+      if (active) setExplorerError(String(error));
+    }).finally(() => {
+      if (active) setExplorerLoading(false);
+    });
+
+    return () => { active = false; };
+  }, [page, explorerDrive, explorerPath]);
+
+  const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (page !== "storage") return;
+
+    let active = true;
+    let busy = false;
+
+    async function refreshStorage() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<StorageStatus>("get_storage_status");
+        if (active) {
+          setStorageStatus(result);
+          setStorageError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setStorageError(String(error));
+          setStorageStatus(null);
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refreshStorage();
+    const timer = window.setInterval(() => void refreshStorage(), 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [page]);
+  const [launchingApp, setLaunchingApp] = useState<string | null>(null);
+  const [launcherMessage, setLauncherMessage] = useState<string | null>(null);
+
+  async function launchApp(id: string, name: string) {
+    if (launchingApp) return;
+    setLaunchingApp(id);
+    setLauncherMessage(null);
+
+    try {
+      await invoke("launch_application", { appId: id });
+      setLauncherMessage(`Launch request accepted: ${name}`);
+    } catch (error) {
+      setLauncherMessage(`Unable to launch ${name}: ${String(error)}`);
+    } finally {
+      setLaunchingApp(null);
+    }
+  }
+
+  const [stats, setStats] = useState<SystemStats | null>(null);
+  const [battery, setBattery] = useState<BatteryStats | null>(null);
+  const [batteryError, setBatteryError] = useState(false);
+  const [memoryDiagnostics, setMemoryDiagnostics] =
+    useState<MemoryDiagnostics | null>(null);
+  const [memoryError, setMemoryError] = useState(false);
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refresh() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<SystemStats>("get_system_stats");
+        if (!active) return;
+        setStats(result);
+        setTelemetryError(null);
+        setHistory(prev => [...prev, {
+          time: new Date().toLocaleTimeString(),
+          cpu: result.cpuPercent,
+          memory: result.memoryPercent,
+          download: Number.isFinite(result.networkReceivedBytes / result.sampleSeconds)
+            ? result.networkReceivedBytes / result.sampleSeconds / 1048576
+            : 0,
+          upload: Number.isFinite(result.networkTransmittedBytes / result.sampleSeconds)
+            ? result.networkTransmittedBytes / result.sampleSeconds / 1048576
+            : 0,
+        }].slice(-60));
+      } catch (error) {
+        if (active) setTelemetryError(String(error));
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function refreshBattery() {
+      try {
+        const result = await invoke<BatteryStats>("get_battery_stats");
+        if (active) {
+          setBattery(result);
+          setBatteryError(false);
+        }
+      } catch {
+        if (active) setBatteryError(true);
+      }
+    }
+
+    void refreshBattery();
+    const timer = window.setInterval(() => void refreshBattery(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function refreshMemory() {
+      try {
+        const result = await invoke<MemoryDiagnostics>(
+          "get_memory_diagnostics"
+        );
+        if (active) {
+          setMemoryDiagnostics(result);
+          setMemoryError(false);
+        }
+      } catch {
+        if (active) setMemoryError(true);
+      }
+    }
+
+    void refreshMemory();
+    const timer = window.setInterval(
+      () => void refreshMemory(), 15000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [hardwareError, setHardwareError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refreshHardware() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<HardwareInfo>("get_hardware_info");
+        if (active) {
+          setHardware(result);
+          setHardwareError(false);
+        }
+      } catch {
+        if (active) setHardwareError(true);
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refreshHardware();
+    const timer = window.setInterval(
+      () => void refreshHardware(), 60000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [adapters, setAdapters] = useState<NetworkAdapter[]>([]);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refreshInventory() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<NetworkAdapter[]>(
+          "get_network_inventory"
+        );
+        if (active) {
+          setAdapters(result);
+          setInventoryError(null);
+          setInventoryLoaded(true);
+        }
+      } catch (error) {
+        if (active) {
+          setInventoryError(String(error));
+          setInventoryLoaded(true);
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refreshInventory();
+    const timer = window.setInterval(
+      () => void refreshInventory(), 10000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [runningAction, setRunningAction] = useState<string | null>(null);
+  const [automationResult, setAutomationResult] = useState<{
+    success: boolean;
+    message: string;
+  } | null>(null);
+
+  async function executeAutomation(id: string, label: string) {
+    if (runningAction) return;
+
+    setRunningAction(id);
+    setAutomationResult(null);
+
+    try {
+      const response = await invoke<string>("run_automation", {
+        actionId: id
+      });
+      setAutomationResult({
+        success: true,
+        message: `${label}: ${response}`
+      });
+    } catch (error) {
+      setAutomationResult({
+        success: false,
+        message: `${label}: ${String(error)}`
+      });
+    } finally {
+      setRunningAction(null);
+    }
+  }
+
+  const [sidebar, setSidebar] = useState(true);
+  const [command, setCommand] = useState("");
+  const [messages, setMessages] = useState<string[]>([]);
+  const [alerts, setAlerts] = useState(false);
+  const [selectedModel, setSelectedModel] = useState("Claude");
+  const [clock] = useState(() => new Date().toLocaleDateString());
+
+  function submitCommand() {
+    const value = command.trim();
+    if (!value) return;
+    setMessages(prev => [
+      `Command received: ${value}`,
+      "Execution unavailable until the AI backend is connected.",
+      ...prev,
+    ].slice(0, 8));
+    setCommand("");
+  }
+
+  const currentTitle =
+    pages.find(item => item.id === page)?.label ?? "Overview";
+
+  return (
+    <div className="aegis-shell">
+      <aside className={`sidebar ${sidebar ? "" : "collapsed"}`}>
+        <div className="brand">
+          <div className="brand-mark"><Shield size={25}/></div>
+          {sidebar && <div>
+            <strong>AEGIS</strong>
+            <small>COMMAND CENTER / 3.0</small>
+          </div>}
+        </div>
+
+        {sidebar && <div className="nav-heading">OPERATIONS</div>}
+        <nav>
+          {pages.map(item => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                className={`nav-item ${page === item.id ? "active" : ""}`}
+                onClick={() => setPage(item.id)}
+                title={item.label}
+              >
+                <Icon size={18}/>
+                {sidebar && <span>{item.label}</span>}
+                {sidebar && page === item.id && <ChevronRight size={14}/>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-bottom">
+          {sidebar && <div className="security-state">
+            <Shield size={17}/>
+            <div><strong>LOCAL MODE</strong><small>External controls disabled</small></div>
+          </div>}
+          <button className="collapse-button" onClick={() => setSidebar(v => !v)}>
+            <Monitor size={17}/>
+            {sidebar && "Toggle sidebar"}
+          </button>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <div className="eyebrow">AEGIS / OPERATIONS / {page.toUpperCase()}</div>
+            <h1>{currentTitle}</h1>
+          </div>
+          <div className="top-actions">
+            <span className="mode-label">LOCAL DEVELOPMENT</span>
+            <span className="battery-indicator" title={battery
+              ? `${battery.status} / ${battery.powerSource}`
+              : "Battery connecting"}>
+              <BatteryCharging size={17}/>
+              {battery ? `${battery.percentage}%` : "—"}
+            </span>
+            <button className="icon-button" title="Notifications" onClick={() => setAlerts(v => !v)}>
+              <Bell size={18}/>
+            </button>
+            <div className="avatar">A</div>
+          </div>
+        </header>
+
+        {alerts && <div className="notice">
+          <Bell size={16}/> System notifications will be connected during backend integration.
+        </div>}
+
+        {page === "overview" ? (
+          <>
+            <div className="welcome">
+              <div>
+                <div className="eyebrow"><span className="status-dot"/> SYSTEM INTERFACE INITIALIZED</div>
+                <h2>Welcome to AEGIS.</h2>
+                <p>One command center. Total visibility. Controlled automation.</p>
+              </div>
+              <div className="hero-orbit"><Globe2 size={70} strokeWidth={1}/></div>
+            </div>
+
+            <section className="stats-grid">
+              <Metric icon={Cpu} title="CPU LOAD"
+                value={stats ? stats.cpuPercent.toFixed(1) : "—"}
+                unit="%" detail={stats ? "Live CPU utilization" : "Waiting for sensor"}/>
+              <Metric icon={Database} title="MEMORY"
+                value={stats ? stats.memoryPercent.toFixed(1) : "—"}
+                unit="%" detail={stats
+                  ? `${stats.memoryUsedGb.toFixed(1)} / ${stats.memoryTotalGb.toFixed(1)} GiB`
+                  : "Waiting for sensor"}/>
+              <Metric icon={HardDrive} title="STORAGE"
+                value={stats && stats.diskTotalGb > 0 ? stats.diskPercent.toFixed(1) : "—"}
+                unit="%" detail={stats && stats.diskTotalGb > 0
+                  ? `${stats.diskUsedGb.toFixed(1)} / ${stats.diskTotalGb.toFixed(1)} GiB`
+                  : "Disk unavailable"}/>
+              <Metric icon={Wifi} title="NETWORK"
+                value={stats && stats.sampleSeconds > 0
+                  ? (stats.networkReceivedBytes / stats.sampleSeconds / 1048576).toFixed(2)
+                  : "—"}
+                unit="MiB/s" detail="Received traffic / all interfaces"/>
+            </section>
+
+            <section className="dashboard-grid">
+              <div className="panel wide">
+                <div className="panel-header">
+                  <div><span className="eyebrow">TELEMETRY / LIVE</span><h3>System Activity</h3></div>
+                  <span className="preview-tag">{telemetryError ? "DISCONNECTED" : stats ? "LIVE DATA" : "CONNECTING"}</span>
+                </div>
+                <div className="chart-container">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history}>
+                      <defs>
+                        <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#27d9e9" stopOpacity={0.30}/>
+                          <stop offset="100%" stopColor="#27d9e9" stopOpacity={0}/>
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" hide/>
+                      <YAxis domain={[0,100]} stroke="#587887" fontSize={11} width={34}/>
+                      <Tooltip contentStyle={{background:"#0d1b26",border:"1px solid #2b5361",borderRadius:10}}/>
+                      <Area type="monotone" dataKey="cpu" stroke="#27d9e9" fill="url(#cpuFill)" strokeWidth={2} name="CPU %"/>
+                      <Area type="monotone" dataKey="memory" stroke="#a28aff" fill="none" strokeWidth={2} name="RAM %"/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend"><span>● CPU</span><span>● MEMORY</span></div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div><span className="eyebrow">AI / ROUTING</span><h3>AI Core</h3></div>
+                  <BrainCircuit size={19} className="cyan"/>
+                </div>
+                <div className="model-options">
+                  {["Claude","Ollama"].map(model => (
+                    <button key={model} className={`model-option ${selectedModel===model?"chosen":""}`} onClick={() => setSelectedModel(model)}>
+                      <Bot size={18}/><span>{model}</span>
+                      {selectedModel===model && <Check size={15}/>}
+                    </button>
+                  ))}
+                </div>
+                <div className="offline-state">
+                  <span className="status-dot orange"/>
+                  {selectedModel} integration pending
+                </div>
+                <p className="muted">Model selection is saved for this session. No AI requests are sent yet.</p>
+              </div>
+
+              <div className="panel wide">
+                <div className="panel-header">
+                  <div><span className="eyebrow">APPLICATIONS / LAUNCHPAD</span><h3>Quick Launch</h3></div>
+                  <ArrowUpRight size={18} className="cyan"/>
+                </div>
+                <div className="app-grid">
+                  {applications.map(app => {
+                    const Icon = app.icon;
+                    return <button className="app-tile" key={app.name} onClick={() => void launchApp(app.id, app.name)}>
+                      <Icon size={24}/>
+                      <strong>{app.name}</strong>
+                      <small>{app.detail}</small>
+                      <span className="pending">
+                        {launchingApp === app.id ? "OPENING..." : "LAUNCH"}
+                      </span>
+                    </button>;
+                  })}
+                </div>
+                {launcherMessage && (
+                  <p className="launcher-feedback">{launcherMessage}</p>
+                )}
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div><span className="eyebrow">WORKSPACE ENGINE</span><h3>Operating Modes</h3></div>
+                  <Zap size={19} className="cyan"/>
+                </div>
+                <div className="workspace-list">
+                  {workspaces.map(space => {
+                    const Icon = space.icon;
+                    return <button key={space.name} onClick={() => setPage("workspaces")}>
+                      <Icon size={18}/>
+                      <span><strong>{space.name}</strong><small>{space.desc}</small></span>
+                      <ChevronRight size={15}/>
+                    </button>;
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section className="panel command-panel">
+              <div className="panel-header">
+                <div><span className="eyebrow">COMMAND INTERFACE</span><h3>AEGIS Terminal</h3></div>
+                <span className="preview-tag">SAFE PREVIEW</span>
+              </div>
+              <div className="command-row">
+                <Terminal size={20} className="cyan"/>
+                <input value={command} onChange={e=>setCommand(e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter")submitCommand();}}
+                  placeholder="Enter a command or ask AEGIS anything…"/>
+                <button onClick={submitCommand} disabled={!command.trim()} title="Submit command"><Send size={19}/></button>
+              </div>
+              <div className="command-log">
+                {messages.length===0 ? <span>Awaiting input. Command execution is not enabled.</span> :
+                  messages.map((msg,i)=><div key={i}><ChevronRight size={13}/>{msg}</div>)}
+              </div>
+            </section>
+          </>
+        ) : page === "storage" ? (
+          <section className="storage-intelligence-page">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">LIVE VOLUME TELEMETRY</span>
+                <p className="muted">
+                  Live macOS and external volume telemetry · Refreshes every 5 seconds
+                </p>
+              </div>
+              <HardDrive size={30} className="cyan"/>
+            </div>
+
+            {storageError && (
+              <div className="panel">
+                <strong>Storage telemetry unavailable</strong>
+                <p className="muted">{storageError}</p>
+              </div>
+            )}
+
+            {!storageStatus && !storageError && (
+              <p className="muted">Connecting to storage telemetry...</p>
+            )}
+
+            {storageStatus && (
+              <>
+                <div className="storage-drive-grid">
+                  {storageStatus.drives.map(drive => (
+                    <div className="panel storage-drive-card" key={drive.id}>
+                      <div className="panel-header">
+                        <div>
+                          <span className="eyebrow">
+                            {drive.id === "internal"
+                              ? "INTERNAL SSD"
+                              : drive.id === "core"
+                                ? "EXTERNAL SSD"
+                                : "EXTERNAL HDD"}
+                          </span>
+                          <h3>{drive.name}</h3>
+                        </div>
+                        <HardDrive size={22} className="cyan"/>
+                      </div>
+
+                      <p className="muted">{drive.role}</p>
+
+                      <p style={{
+                        color: drive.mounted && drive.identityVerified
+                          ? "#60e0bf" : "#ff9b71",
+                        fontWeight: 700
+                      }}>
+                        {!drive.mounted
+                          ? "● DISCONNECTED"
+                          : drive.identityVerified
+                            ? "● VERIFIED"
+                            : "● UNVERIFIED"}
+                      </p>
+
+                      <div className="detail-number">
+                        {drive.mounted
+                          ? (drive.availableBytes / (1024 ** 3)).toFixed(1)
+                          : "—"}
+                        <small> GiB free</small>
+                      </div>
+
+                      <div className="battery-track">
+                        <div style={{
+                          width: `${Math.min(100, Math.max(0, drive.usagePercent))}%`,
+                          background: drive.usagePercent >= 90
+                            ? "#ff9b71" : "#38c9d5"
+                        }}/>
+                      </div>
+
+                      <p className="muted">
+                        {drive.mounted
+                          ? `${drive.usagePercent.toFixed(1)}% utilized · ${(drive.usedBytes / (1024 ** 3)).toFixed(1)} GiB used / ${(drive.totalBytes / (1024 ** 3)).toFixed(1)} GiB total`
+                          : "Volume not detected"}
+                      </p>
+
+                      <p className="muted" style={{overflowWrap: "anywhere"}}>
+                        {drive.mountPoint}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+
+                <div className="panel storage-explorer-panel">
+                  <div className="panel-header">
+                    <div>
+                      <span className="eyebrow">READ-ONLY FILE INVENTORY</span>
+                      <h3>Storage Explorer</h3>
+                    </div>
+                    <FolderSearch size={22} className="cyan"/>
+                  </div>
+
+                  <div className="storage-explorer-controls">
+                    <button
+                      className={explorerDrive === "core" ? "primary-button" : "nav-item"}
+                      onClick={() => {
+                        setExplorerDrive("core");
+                        setExplorerPath("");
+                      }}
+                    >
+                      AEGIS-CORE
+                    </button>
+                    <button
+                      className={explorerDrive === "vault" ? "primary-button" : "nav-item"}
+                      onClick={() => {
+                        setExplorerDrive("vault");
+                        setExplorerPath("");
+                      }}
+                    >
+                      AEGIS-VAULT
+                    </button>
+                    <button
+                      className="nav-item"
+                      disabled={!explorerPath}
+                      onClick={() => {
+                        setExplorerPath(path =>
+                          path.split("/").slice(0, -1).join("/")
+                        );
+                      }}
+                    >
+                      ← Back
+                    </button>
+                  </div>
+
+                  <p className="muted" style={{overflowWrap: "anywhere"}}>
+                    /{explorerPath || ""}
+                  </p>
+
+                  {explorerLoading && <p className="muted">Scanning folder...</p>}
+                  {explorerError && <p className="muted">Scan failed: {explorerError}</p>}
+
+                  {explorerData && !explorerLoading && (
+                    <>
+                      <p className="muted">
+                        {explorerData.scannedEntries} entries scanned
+                        {explorerData.truncated ? " · Scan limit reached" : ""}
+                      </p>
+
+                      <div className="storage-explorer-list">
+                        {explorerData.entries.map((entry, index) => (
+                          <button
+                            key={`${entry.path}-${index}`}
+                            className="storage-explorer-entry"
+                            disabled={!entry.isDirectory}
+                            onClick={() => {
+                              if (entry.isDirectory) setExplorerPath(entry.path);
+                            }}
+                          >
+                            <span>
+                              {entry.isDirectory ? "📁" : "📄"} {entry.name}
+                            </span>
+                            <span>
+                              {entry.isDirectory
+                                ? "OPEN"
+                                : `${(entry.sizeBytes / 1024).toFixed(1)} KiB`}
+                            </span>
+                          </button>
+                        ))}
+                        {explorerData.entries.length === 0 && (
+                          <p className="muted">This folder is empty.</p>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <div className="panel storage-analysis-panel">
+                  <div className="panel-header">
+                    <div>
+                      <span className="eyebrow">ON-DEMAND DISK ANALYSIS</span>
+                      <h3>Folder Size Analyzer</h3>
+                    </div>
+                    <Database size={22} className="cyan"/>
+                  </div>
+
+                  <p className="muted">
+                    Analyze the current folder to identify its largest contents.
+                    Scans are read-only and bounded.
+                  </p>
+
+                  <div className="storage-analysis-toolbar">
+                    <button
+                      className="primary-button"
+                      onClick={() => void analyzeCurrentFolder()}
+                      disabled={analysisLoading || explorerLoading}
+                    >
+                      {analysisLoading ? "Analyzing..." : "Analyze Current Folder"}
+                    </button>
+                    <span className="muted">
+                      {explorerDrive === "core" ? "AEGIS-CORE" : "AEGIS-VAULT"}
+                      {explorerPath ? ` / ${explorerPath}` : " /"}
+                    </span>
+                  </div>
+
+                  {analysisError && (
+                    <p className="storage-analysis-warning">
+                      Analysis failed: {analysisError}
+                    </p>
+                  )}
+
+                  {folderAnalysis && (
+                    <div className="storage-treemap-section">
+                      <div className="storage-treemap-heading">
+                        <div>
+                          <span className="eyebrow">VISUAL CAPACITY ANALYSIS</span>
+                          <h3>Storage Treemap</h3>
+                        </div>
+                        <span className="muted">
+                          {folderAnalysis.complete ? "SCAN COMPLETE" : "PARTIAL SCAN"}
+                        </span>
+                      </div>
+
+                      {folderAnalysis.folders.length > 0 && (
+                        <div className="storage-treemap storage-treemap-v2">
+                          {(() => {
+                            const visible = folderAnalysis.folders.filter(
+                              item => item.sizeBytes > 0
+                            );
+                            const total = visible.reduce(
+                              (sum, item) => sum + item.sizeBytes, 0
+                            );
+
+                            if (total === 0) {
+                              return <p className="muted">
+                                No measurable file data in this folder.
+                              </p>;
+                            }
+
+                            return visible.map((item, index) => {
+                              const percentage = item.sizeBytes / total * 100;
+                              return (
+                                <button
+                                  key={item.relativePath}
+                                  className="storage-treemap-tile storage-treemap-accurate"
+                                  style={{
+                                    width: `${percentage}%`,
+                                    background: treemapColors[index % treemapColors.length]
+                                  }}
+                                  title={`${item.name} — ${formatStorageSize(item.sizeBytes)} — ${percentage.toFixed(2)}%${item.complete ? "" : " (partial scan)"}`}
+                                  disabled={!item.isDirectory}
+                                  onClick={() => {
+                                    if (item.isDirectory) {
+                                      setExplorerPath(item.relativePath);
+                                    }
+                                  }}
+                                >
+                                  {percentage >= 7 && (
+                                    <>
+                                      <span className="storage-treemap-name">
+                                        {item.name}
+                                      </span>
+                                      <strong>{formatStorageSize(item.sizeBytes)}</strong>
+                                      <small>{percentage.toFixed(1)}%</small>
+                                    </>
+                                  )}
+                                </button>
+                              );
+                            });
+                          })()}
+                        </div>
+                      )}
+
+                      <p className="muted">
+                        Tile widths represent relative scanned file sizes.
+                        Select a directory to navigate into it.
+                        {folderAnalysis.complete
+                          ? ""
+                          : " Results are incomplete due to scanner limits."}
+                      </p>
+                    </div>
+                  )}
+
+                  {folderAnalysis && (
+                    <div className="storage-analysis-results">
+                      <p className="muted">
+                        {folderAnalysis.scannedEntries.toLocaleString()} entries examined
+                        · {folderAnalysis.folders.length} items ranked
+                        · {folderAnalysis.complete ? "Complete within scan scope" : "Partial results"}
+                      </p>
+
+                      {folderAnalysis.warning && (
+                        <p className="storage-analysis-warning">
+                          {folderAnalysis.warning}
+                        </p>
+                      )}
+
+                      {folderAnalysis.folders.length === 0 && (
+                        <p className="muted">No visible files or folders found.</p>
+                      )}
+
+                      {folderAnalysis.folders.map(item => {
+                        const largest = folderAnalysis.folders[0]?.sizeBytes ?? 0;
+                        const percent = largest > 0
+                          ? (item.sizeBytes / largest) * 100
+                          : 0;
+                        const gib = item.sizeBytes / (1024 ** 3);
+                        const mib = item.sizeBytes / (1024 ** 2);
+                        const formatted = gib >= 1
+                          ? `${gib.toFixed(2)} GiB`
+                          : mib >= 1
+                            ? `${mib.toFixed(1)} MiB`
+                            : `${(item.sizeBytes / 1024).toFixed(1)} KiB`;
+
+                        return (
+                          <div className="storage-analysis-row" key={item.relativePath}>
+                            <div className="storage-analysis-labels">
+                              <span>
+                                {item.isDirectory ? "▣" : "▪"} {item.name}
+                                {!item.complete ? " (partial)" : ""}
+                              </span>
+                              <strong>{formatted}</strong>
+                            </div>
+                            <div className="storage-analysis-track">
+                              <div style={{width: `${percent}%`}}/>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="panel file-type-panel">
+                  <div className="panel-header">
+                    <div>
+                      <span className="eyebrow">FILE SYSTEM CLASSIFICATION</span>
+                      <h3>File-Type Intelligence</h3>
+                    </div>
+                    <Database size={22} className="cyan"/>
+                  </div>
+
+                  <p className="muted">
+                    Analyze files by category, count, and logical storage size.
+                    Scans are read-only and limited.
+                  </p>
+
+                  <div className="storage-analysis-toolbar">
+                    <button
+                      className="primary-button"
+                      disabled={fileTypeLoading || explorerLoading}
+                      onClick={() => void analyzeCurrentFileTypes()}
+                    >
+                      {fileTypeLoading ? "Scanning..." : "Analyze File Types"}
+                    </button>
+                    <span className="muted">
+                      {explorerDrive === "core" ? "AEGIS-CORE" : "AEGIS-VAULT"}
+                      {explorerPath ? ` / ${explorerPath}` : " /"}
+                    </span>
+                  </div>
+
+                  {fileTypeError && (
+                    <p className="storage-analysis-warning">
+                      Scan failed: {fileTypeError}
+                    </p>
+                  )}
+
+                  {fileTypes && (
+                    <div className="file-type-results">
+                      <div className="file-type-summary">
+                        <div>
+                          <span>FILES SCANNED</span>
+                          <strong>{fileTypes.filesScanned.toLocaleString()}</strong>
+                        </div>
+                        <div>
+                          <span>LOGICAL SIZE</span>
+                          <strong>{formatStorageSize(fileTypes.totalBytes)}</strong>
+                        </div>
+                        <div>
+                          <span>SCAN STATUS</span>
+                          <strong>{fileTypes.complete ? "COMPLETE" : "PARTIAL"}</strong>
+                        </div>
+                      </div>
+
+                      {!fileTypes.complete && (
+                        <p className="storage-analysis-warning">
+                          Partial results: some files may be excluded by scan limits,
+                          inaccessible directories, or depth restrictions.
+                        </p>
+                      )}
+
+                      <div className="file-type-chart">
+                        {fileTypes.categories.map((category, index) => {
+                          const percentage = fileTypes.totalBytes > 0
+                            ? category.bytes / fileTypes.totalBytes * 100
+                            : 0;
+
+                          return (
+                            <div className="file-type-row" key={category.name}>
+                              <div className="file-type-label">
+                                <span>{category.name}</span>
+                                <strong>{formatStorageSize(category.bytes)}</strong>
+                              </div>
+
+                              <div className="file-type-track">
+                                <div style={{
+                                  width: `${percentage}%`,
+                                  background: treemapColors[index % treemapColors.length]
+                                }}/>
+                              </div>
+
+                              <span className="file-type-detail">
+                                {category.count.toLocaleString()} files ·
+                                {" "}{percentage.toFixed(1)}%
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {fileTypes.categories.length === 0 && (
+                        <p className="muted">No classified files found.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="panel duplicate-detection-panel">
+                  <div className="panel-header">
+                    <div>
+                      <span className="eyebrow">READ-ONLY CONTENT COMPARISON</span>
+                      <h3>Duplicate File Detection</h3>
+                    </div>
+                    <FolderSearch size={22} className="cyan"/>
+                  </div>
+
+                  <p className="muted">
+                    Compare files with matching sizes using SHA-256.
+                    No files are modified or deleted.
+                  </p>
+
+                  <div className="storage-analysis-toolbar">
+                    <button
+                      className="primary-button"
+                      disabled={duplicateLoading || explorerLoading}
+                      onClick={() => void scanDuplicates()}
+                    >
+                      {duplicateLoading ? "Scanning..." : "Find Duplicate Files"}
+                    </button>
+                    <span className="muted">
+                      {explorerDrive === "core" ? "AEGIS-CORE" : "AEGIS-VAULT"}
+                      {explorerPath ? ` / ${explorerPath}` : " /"}
+                    </span>
+                  </div>
+
+                  {duplicateError && (
+                    <p className="storage-analysis-warning">
+                      Duplicate scan failed: {duplicateError}
+                    </p>
+                  )}
+
+                  {duplicateReport && (
+                    <div className="duplicate-results">
+                      <div className="file-type-summary">
+                        <div>
+                          <span>FILES EXAMINED</span>
+                          <strong>{duplicateReport.filesExamined.toLocaleString()}</strong>
+                        </div>
+                        <div>
+                          <span>DUPLICATE GROUPS</span>
+                          <strong>{duplicateReport.groups.length}</strong>
+                        </div>
+                        <div>
+                          <span>POTENTIAL LOGICAL SAVINGS</span>
+                          <strong>
+                            {formatStorageSize(duplicateReport.potentialSavingsBytes)}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <p className="muted">
+                        {duplicateReport.filesHashed.toLocaleString()} files hashed ·
+                        {" "}{formatStorageSize(duplicateReport.bytesHashed)} read ·
+                        {" "}{duplicateReport.complete
+                          ? "Scan complete within configured scope"
+                          : "Partial scan"}
+                      </p>
+
+                      {!duplicateReport.complete && (
+                        <p className="storage-analysis-warning">
+                          Some files were not checked because of scanner limits,
+                          unavailable files, or permission errors.
+                        </p>
+                      )}
+
+                      {duplicateReport.groups.length === 0 && (
+                        <p className="muted">
+                          No confirmed duplicates found among the examined files.
+                        </p>
+                      )}
+
+                      {duplicateReport.groups
+                        .slice(0, duplicateVisibleCount)
+                        .map((group, index) => (
+                          <details className="duplicate-group" key={`${group.sha256}-${index}`}>
+                            <summary className="duplicate-group-header">
+                              <strong>
+                                Group {index + 1} · {group.files.length} matching files
+                              </strong>
+                              <span>
+                                {formatStorageSize(group.potentialSavingsBytes)}
+                                {" "}logical redundancy
+                              </span>
+                            </summary>
+
+                            <div className="duplicate-group-content">
+                              <p className="muted">
+                                Each file: {formatStorageSize(group.sizeBytes)}
+                              </p>
+                              <div className="duplicate-paths">
+                                {group.files.map(path => (
+                                  <div key={path}>{path}</div>
+                                ))}
+                              </div>
+                              <div className="duplicate-hash">
+                                SHA-256: {group.sha256}
+                              </div>
+                            </div>
+                          </details>
+                        ))}
+
+                      {duplicateVisibleCount < duplicateReport.groups.length && (
+                        <button
+                          className="primary-button"
+                          onClick={() => setDuplicateVisibleCount(
+                            count => Math.min(count + 10, duplicateReport.groups.length)
+                          )}
+                        >
+                          Show More Groups
+                          {" "}({duplicateReport.groups.length - duplicateVisibleCount} remaining)
+                        </button>
+                      )}
+
+                      <p className="muted">
+                        Savings are estimates, not guaranteed physical disk space.
+                        APFS clones and shared storage may affect actual recovery.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="panel storage-alerts-panel">
+                  <div className="panel-header">
+                    <div>
+                      <span className="eyebrow">VOLUME MONITOR</span>
+                      <h3>Storage Alerts</h3>
+                    </div>
+                    <Bell size={22} className="cyan"/>
+                  </div>
+
+                  {storageStatus.warnings.length === 0 ? (
+                    <p>All configured storage volumes are detected.</p>
+                  ) : (
+                    storageStatus.warnings.map((warning, index) => (
+                      <p key={index} style={{color: "#ff9b71"}}>
+                        {warning}
+                      </p>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        ) : page === "network" ? (
+          <section className="system-details">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">NETWORK / LIVE INTELLIGENCE</span>
+                <h3>Network Operations</h3>
+              </div>
+              <span className="preview-tag">
+                {telemetryError ? "ERROR" :
+                  stats?.networkInterface ? "CONNECTED" : "UNAVAILABLE"}
+              </span>
+            </div>
+
+            <div className="system-grid">
+              <div className="panel">
+                <span className="eyebrow">INBOUND / PRIMARY INTERFACE</span>
+                <h3>Download Speed</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface && stats.sampleSeconds > 0
+                    ? (stats.networkReceivedBytes /
+                        stats.sampleSeconds / 1048576).toFixed(3)
+                    : "—"}
+                  <small> MiB/s</small>
+                </div>
+                <p className="muted">Bytes received per second</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">OUTBOUND / PRIMARY INTERFACE</span>
+                <h3>Upload Speed</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface && stats.sampleSeconds > 0
+                    ? (stats.networkTransmittedBytes /
+                        stats.sampleSeconds / 1048576).toFixed(3)
+                    : "—"}
+                  <small> MiB/s</small>
+                </div>
+                <p className="muted">Bytes transmitted per second</p>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">THROUGHPUT / LIVE HISTORY</span>
+                    <h3>Download and Upload Timeline</h3>
+                  </div>
+                  <span className="preview-tag">2 SEC SAMPLES</span>
+                </div>
+                <div className="system-history-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history.map(point => ({
+                      ...point,
+                      download: point.download * 1024,
+                      upload: point.upload * 1024
+                    }))}>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" stroke="#587887"
+                        fontSize={10} minTickGap={35}/>
+                      <YAxis
+                        domain={[0, "auto"]}
+                        stroke="#587887"
+                        fontSize={11}
+                        width={55}
+                        tickFormatter={(value) => `${value.toFixed(0)}`}
+                      />
+                      <Tooltip
+                        formatter={(value) =>
+                          `${Number(value).toFixed(1)} KiB/s`}
+                        contentStyle={{
+                          background: "#0d1b26",
+                          border: "1px solid #2b5361",
+                          borderRadius: 10
+                        }}
+                      />
+                      <Area type="monotone" dataKey="download"
+                        stroke="#27d9e9" fill="#27d9e9"
+                        fillOpacity={0.13} strokeWidth={2}
+                        name="Download" isAnimationActive={false}/>
+                      <Area type="monotone" dataKey="upload"
+                        stroke="#a28aff" fill="none"
+                        strokeWidth={2} name="Upload"
+                        isAnimationActive={false}/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend">
+                  <span>● DOWNLOAD</span>
+                  <span>● UPLOAD</span>
+                </div>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <span className="eyebrow">ROUTING / INTERFACE STATUS</span>
+                <h3>Primary Network Interface</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface ?? "Unknown"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Interface</span>
+                    <strong>{stats?.networkInterface ?? "Unavailable"}</strong>
+                  </div>
+                  <div>
+                    <span>Source</span>
+                    <strong>macOS default IPv4 route</strong>
+                  </div>
+                  <div>
+                    <span>Polling interval</span>
+                    <strong>2 seconds</strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Speeds represent traffic on the primary interface,
+                  not internet-only traffic. VPN tunnels and other
+                  adapters are not added to these counters.
+                </p>
+                {telemetryError && (
+                  <p className="muted">Telemetry error: {telemetryError}</p>
+                )}
+              </div>
+            </div>
+            <div className="panel network-inventory">
+              <div className="panel-header">
+                <div>
+                  <span className="eyebrow">
+                    NETWORK / ADAPTER INVENTORY
+                  </span>
+                  <h3>Network Interfaces</h3>
+                </div>
+                <span className="preview-tag">
+                  {inventoryLoaded
+                    ? `${adapters.length} INTERFACES`
+                    : "CONNECTING"}
+                </span>
+              </div>
+
+              <p className="muted">
+                Cumulative per-interface traffic counters.
+                These are not instantaneous transfer speeds.
+                Updated every 10 seconds.
+              </p>
+
+              {inventoryError && (
+                <p className="inventory-error">
+                  Unable to retrieve adapters: {inventoryError}
+                </p>
+              )}
+
+              <div className="inventory-scroll">
+                <table className="inventory-table">
+                  <thead>
+                    <tr>
+                      <th>INTERFACE</th>
+                      <th>TYPE</th>
+                      <th>STATE</th>
+                      <th>RECEIVED</th>
+                      <th>TRANSMITTED</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adapters.map(adapter => (
+                      <tr key={adapter.name}>
+                        <td>
+                          <strong>{adapter.name}</strong>
+                          {adapter.isPrimary && (
+                            <span className="primary-marker">
+                              PRIMARY
+                            </span>
+                          )}
+                        </td>
+                        <td>{adapter.category}</td>
+                        <td>
+                          <span className={
+                            adapter.linkActive === true
+                              ? "inventory-status active"
+                              : "inventory-status"
+                          }>
+                            {adapter.linkActive === true
+                              ? "LINK ACTIVE"
+                              : adapter.linkActive === false
+                                ? "LINK INACTIVE"
+                                : adapter.isUp === true
+                                  ? "UP / LINK UNKNOWN"
+                                  : adapter.isUp === false
+                                    ? "DOWN"
+                                    : "UNKNOWN"}
+                          </span>
+                        </td>
+                        <td>
+                          {(adapter.totalReceivedBytes / 1048576)
+                            .toFixed(1)} MiB
+                        </td>
+                        <td>
+                          {(adapter.totalTransmittedBytes / 1048576)
+                            .toFixed(1)} MiB
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {inventoryLoaded &&
+                adapters.length === 0 &&
+                !inventoryError && (
+                  <p className="muted">
+                    No network interfaces reported.
+                  </p>
+                )}
+            </div>
+          </section>
+        ) : page === "automation" ? (
+          <section className="automation-page">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">
+                  MACOS / HAMMERSPOON CONTROL
+                </span>
+                <h3>Automation Command Deck</h3>
+              </div>
+              <span className="preview-tag">LOCAL ACTIONS</span>
+            </div>
+
+            <div className="notice">
+              These controls send approved commands to Hammerspoon.
+              Window positioning currently acts on the focused window.
+              Clicking a control may cause AEGIS itself to move.
+            </div>
+
+            <div className="automation-grid">
+              {[
+                {
+                  id: "launcher",
+                  name: "Application Chooser",
+                  description: "Open the Hammerspoon app search panel"
+                },
+                {
+                  id: "development",
+                  name: "Development Workspace",
+                  description: "Open Terminal and Safari side by side"
+                },
+                {
+                  id: "gods_eye_view",
+                  name: "God's Eye View",
+                  description: "Launch your geospatial intelligence globe"
+                },
+                {
+                  id: "window_left",
+                  name: "Move Window Left",
+                  description: "Move the focused window to the left half"
+                },
+                {
+                  id: "window_right",
+                  name: "Move Window Right",
+                  description: "Move the focused window to the right half"
+                },
+                {
+                  id: "window_maximize",
+                  name: "Maximize Window",
+                  description: "Fill the available display area"
+                }
+              ].map(action => (
+                <div className="panel automation-action" key={action.id}>
+                  <div className="automation-action-heading">
+                    <Zap size={19} className="cyan"/>
+                    <strong>{action.name}</strong>
+                  </div>
+                  <p className="muted">{action.description}</p>
+                  <button
+                    className="primary-button"
+                    disabled={runningAction !== null}
+                    onClick={() => void executeAutomation(
+                      action.id, action.name
+                    )}
+                  >
+                    {runningAction === action.id
+                      ? "Executing..."
+                      : "Run Automation"}
+                    <ChevronRight size={16}/>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {automationResult && (
+              <div className={
+                automationResult.success
+                  ? "automation-result success"
+                  : "automation-result failure"
+              } role="status">
+                {automationResult.success
+                  ? <Check size={18}/>
+                  : <Shield size={18}/>}
+                <span>{automationResult.message}</span>
+              </div>
+            )}
+
+            <p className="muted">
+              A successful response means Hammerspoon accepted the
+              action. It does not guarantee that every target window
+              finished opening or moving.
+            </p>
+          </section>
+        ) : page === "systems" ? (
+          <section className="system-details">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">HARDWARE / REAL-TIME MONITORING</span>
+                <h3>Mac System Intelligence</h3>
+              </div>
+              <span className="preview-tag">
+                {telemetryError ? "SENSOR ERROR" : stats ? "LIVE" : "CONNECTING"}
+              </span>
+            </div>
+            {telemetryError && (
+              <div className="notice">Telemetry error: {telemetryError}</div>
+            )}
+            <div className="system-grid">
+              <div className="panel">
+                <span className="eyebrow">PROCESSOR</span>
+                <h3>CPU Utilization</h3>
+                <div className="detail-number">
+                  {stats ? `${stats.cpuPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">Average across logical CPU cores</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">UNIFIED MEMORY</span>
+                <h3>RAM Utilization</h3>
+                <div className="detail-number">
+                  {stats ? `${stats.memoryPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">{stats
+                  ? `${stats.memoryUsedGb.toFixed(2)} of ${stats.memoryTotalGb.toFixed(2)} GiB used`
+                  : "Waiting for sensor"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">INTERNAL STORAGE</span>
+                <h3>Disk Utilization</h3>
+                <div className="detail-number">
+                  {stats && stats.diskTotalGb > 0
+                    ? `${stats.diskPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">{stats && stats.diskTotalGb > 0
+                  ? `${stats.diskUsedGb.toFixed(1)} of ${stats.diskTotalGb.toFixed(1)} GiB used`
+                  : "Storage measurement unavailable"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">NETWORK / ALL INTERFACES</span>
+                <h3>Download / Upload</h3>
+                <div className="detail-number">
+                  {stats && stats.sampleSeconds > 0
+                    ? `${(stats.networkReceivedBytes / stats.sampleSeconds / 1048576).toFixed(2)}`
+                    : "—"}
+                  <small> MiB/s ↓</small>
+                </div>
+                <p className="muted">{stats && stats.sampleSeconds > 0
+                  ? `${(stats.networkTransmittedBytes / stats.sampleSeconds / 1048576).toFixed(2)} MiB/s uploaded`
+                  : "Waiting for network sample"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">VIRTUAL MEMORY</span>
+                <h3>Swap Usage</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.swapUsedGb != null
+                    ? memoryDiagnostics.swapUsedGb.toFixed(2)
+                    : "—"}
+                  <small> GiB</small>
+                </div>
+                <p className="muted">
+                  {memoryDiagnostics?.swapTotalGb != null
+                    ? `${memoryDiagnostics.swapTotalGb.toFixed(2)} GiB allocated`
+                    : "Waiting for macOS diagnostics"}
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">MEMORY COMPRESSION</span>
+                <h3>Compressed RAM</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.compressedGb != null
+                    ? memoryDiagnostics.compressedGb.toFixed(2)
+                    : "—"}
+                  <small> GiB</small>
+                </div>
+                <p className="muted">
+                  Physical memory occupied by compressed pages
+                </p>
+              </div>
+
+              <div className="panel memory-free-panel">
+                <span className="eyebrow">MACOS MEMORY DIAGNOSTICS</span>
+                <h3>System-Wide Memory Free Estimate</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.freePercentage != null
+                    ? `${memoryDiagnostics.freePercentage.toFixed(0)}%`
+                    : "—"}
+                </div>
+                <div className="battery-track">
+                  <div style={{
+                    width: `${Math.max(0, Math.min(100,
+                      memoryDiagnostics?.freePercentage ?? 0))}%`
+                  }}/>
+                </div>
+                <p className="muted">
+                  Reported by macOS memory_pressure; not the
+                  percentage of physically unused RAM.
+                </p>
+                {memoryError && (
+                  <p className="muted">
+                    Unable to retrieve memory diagnostics.
+                  </p>
+                )}
+              </div>
+
+
+              <div className="panel cpu-cores-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">PROCESSOR / PER-CORE MONITORING</span>
+                    <h3>CPU Core Activity</h3>
+                  </div>
+                  <span className="preview-tag">
+                    {stats?.cpuCores ? `${stats.cpuCores.length} CORES` : "CONNECTING"}
+                  </span>
+                </div>
+                <div className="core-grid">
+                  {stats?.cpuCores.map((load, index) => (
+                    <div className="core-item" key={index}>
+                      <div className="core-label">
+                        <span>Core {index + 1}</span>
+                        <strong>{load.toFixed(1)}%</strong>
+                      </div>
+                      <div className="core-track">
+                        <div style={{
+                          width: `${Math.max(0, Math.min(100, load))}%`
+                        }}/>
+                      </div>
+                    </div>
+                  )) ?? <p className="muted">Waiting for CPU readings...</p>}
+                </div>
+                <p className="muted">
+                  Logical core utilization reported by macOS.
+                  Performance and efficiency core types are not yet identified.
+                </p>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">PERFORMANCE / LIVE HISTORY</span>
+                    <h3>CPU and Memory Timeline</h3>
+                  </div>
+                  <span className="preview-tag">2 SEC SAMPLES</span>
+                </div>
+                <div className="system-history-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history}>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" stroke="#587887"
+                        fontSize={10} minTickGap={35}/>
+                      <YAxis domain={[0,100]} stroke="#587887"
+                        fontSize={11} width={36}/>
+                      <Tooltip contentStyle={{
+                        background:"#0d1b26",
+                        border:"1px solid #2b5361",
+                        borderRadius:10
+                      }}/>
+                      <Area type="monotone" dataKey="cpu"
+                        stroke="#27d9e9" fill="#27d9e9"
+                        fillOpacity={0.1} strokeWidth={2}
+                        name="CPU %" isAnimationActive={false}/>
+                      <Area type="monotone" dataKey="memory"
+                        stroke="#a28aff" fill="none"
+                        strokeWidth={2} name="RAM %"
+                        isAnimationActive={false}/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend">
+                  <span>● CPU LOAD</span>
+                  <span>● RAM UTILIZATION</span>
+                </div>
+                <p className="muted">
+                  Most recent 60 samples, approximately 2 minutes.
+                  History resets when the application restarts.
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">APPLE SILICON / HARDWARE</span>
+                <h3>Processor Identity</h3>
+                <div className="detail-number">
+                  {hardware?.processor ?? "—"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Performance cores</span>
+                    <strong>{hardware?.performanceCores ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <span>Efficiency cores</span>
+                    <strong>{hardware?.efficiencyCores ?? "—"}</strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Core cluster counts reported by macOS.
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">BATTERY / LONG-TERM CONDITION</span>
+                <h3>Battery Health</h3>
+                <div className="detail-number">
+                  {hardware?.estimatedBatteryHealthPercent != null
+                    ? `${hardware.estimatedBatteryHealthPercent.toFixed(1)}%`
+                    : "—"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Cycle count</span>
+                    <strong>{hardware?.cycleCount ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <span>Maximum capacity</span>
+                    <strong>
+                      {hardware?.maximumCapacityMah != null
+                        ? `${hardware.maximumCapacityMah} mAh` : "—"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Design capacity</span>
+                    <strong>
+                      {hardware?.designCapacityMah != null
+                        ? `${hardware.designCapacityMah} mAh` : "—"}
+                    </strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Estimated from reported maximum and design capacities;
+                  may differ from Apple's official Battery Health reading.
+                </p>
+                {hardwareError && (
+                  <p className="muted">Hardware diagnostics unavailable.</p>
+                )}
+              </div>
+
+              <div className="panel battery-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">POWER MANAGEMENT</span>
+                    <h3>MacBook Battery</h3>
+                  </div>
+                  <BatteryCharging size={24} className="cyan"/>
+                </div>
+                <div className="detail-number">
+                  {battery ? `${battery.percentage}%` : "—"}
+                </div>
+                <div className="battery-track">
+                  <div style={{width: `${battery?.percentage ?? 0}%`}}/>
+                </div>
+                <p className="muted">
+                  {battery
+                    ? `${battery.status} • ${battery.powerSource}`
+                    : batteryError ? "Battery unavailable" : "Connecting to macOS"}
+                </p>
+                {battery?.timeRemaining && (
+                  <p className="muted">Estimated remaining: {battery.timeRemaining}</p>
+                )}
+              </div>
+            </div>
+            <p className="muted">
+              CPU, RAM, disk, and network refresh every 2 seconds.
+              Battery and advanced memory diagnostics refresh every 15 seconds.
+              Battery time is an estimate supplied by macOS.
+            </p>
+          </section>
+        ) : (
+          <section className="module-page">
+            <div className="module-icon">{page==="ai"?<BrainCircuit size={42}/>:<Zap size={42}/>}</div>
+            <span className="eyebrow">MODULE / {page.toUpperCase()}</span>
+            <h2>{currentTitle}</h2>
+            <p>This module's navigation is functional. Live services, settings, and macOS integrations will be added in the next build phases.</p>
+            {page==="workspaces" && <div className="workspace-preview">
+              {workspaces.map(w=><div key={w.name}><strong>{w.name}</strong><span>{w.desc}</span></div>)}
+            </div>}
+            <button className="primary-button" onClick={()=>setPage("overview")}>Return to Overview <ChevronRight size={16}/></button>
+          </section>
+        )}
+
+        <footer className="footer">
+          <span><span className="status-dot"/> AEGIS UI ONLINE</span>
+          <span><Clock3 size={13}/> {clock}</span>
+          <span><LockKeyhole size={13}/> LOCAL INTERFACE</span>
+          <span>v0.1.0 / DEVELOPMENT</span>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+function Metric({icon:Icon,title,value,unit,detail}:{
+  icon:typeof Cpu;title:string;value:string;unit:string;detail:string;
+}) {
+  return <div className="metric">
+    <div className="metric-top"><span>{title}</span><Icon size={18}/></div>
+    <div className="metric-value">{value}<small>{unit}</small></div>
+    <div className="metric-detail"><span className={`status-dot ${value === "—" ? "orange" : ""}`}/>{detail}</div>
+  </div>;
+}
+
+export default App;

@@ -1,0 +1,1044 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Activity, AppWindow, ArrowUpRight, Bell, Bot, BatteryCharging,
+  BrainCircuit, Check, ChevronRight, Clock3, Cpu,
+  Database, FolderSearch, Globe2, HardDrive,
+  LayoutDashboard, LockKeyhole, Monitor,
+  Network, Radio, Search, Send, Settings2,
+  Shield, Terminal, Wifi, Zap
+} from "lucide-react";
+import {
+  Area, AreaChart, CartesianGrid, ResponsiveContainer,
+  Tooltip, XAxis, YAxis
+} from "recharts";
+import "./App.css";
+
+const pages = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "systems", label: "System Intelligence", icon: Activity },
+  { id: "ai", label: "AI Core", icon: BrainCircuit },
+  { id: "automation", label: "Automations", icon: Zap },
+  { id: "network", label: "Network Operations", icon: Network },
+  { id: "files", label: "File Intelligence", icon: FolderSearch },
+  { id: "workspaces", label: "Workspaces", icon: AppWindow },
+  { id: "settings", label: "Settings", icon: Settings2 },
+] as const;
+
+type Page = typeof pages[number]["id"];
+
+type NetworkAdapter = {
+  name: string;
+  category: string;
+  isPrimary: boolean;
+  isUp: boolean | null;
+  linkActive: boolean | null;
+  totalReceivedBytes: number;
+  totalTransmittedBytes: number;
+};
+
+type HardwareInfo = {
+  processor: string;
+  performanceCores: number | null;
+  efficiencyCores: number | null;
+  cycleCount: number | null;
+  designCapacityMah: number | null;
+  maximumCapacityMah: number | null;
+  estimatedBatteryHealthPercent: number | null;
+  permanentFailureStatus: number | null;
+};
+
+type MemoryDiagnostics = {
+  swapUsedGb: number | null;
+  swapTotalGb: number | null;
+  compressedGb: number | null;
+  freePercentage: number | null;
+};
+
+type BatteryStats = {
+  percentage: number;
+  powerSource: string;
+  status: string;
+  timeRemaining: string | null;
+};
+
+type SystemStats = {
+  cpuPercent: number;
+  cpuCores: number[];
+  memoryUsedGb: number;
+  memoryTotalGb: number;
+  memoryPercent: number;
+  diskUsedGb: number;
+  diskTotalGb: number;
+  diskPercent: number;
+  networkInterface: string | null;
+  networkReceivedBytes: number;
+  networkTransmittedBytes: number;
+  sampleSeconds: number;
+};
+
+type HistoryPoint = {
+  time: string;
+  cpu: number;
+  memory: number;
+  download: number;
+  upload: number;
+};
+
+const applications = [
+  { id: "gods-eye-view", name: "God's Eye View", detail: "Geospatial operations", icon: Globe2 },
+  { id: "claude", name: "Claude", detail: "Cloud AI assistant", icon: Bot },
+  { id: "safari", name: "Safari", detail: "Web browser", icon: Search },
+  { id: "reaper", name: "REAPER", detail: "Audio production", icon: Radio },
+];
+
+const workspaces = [
+  { name: "School Mode", desc: "Study tools and documents", icon: Database },
+  { name: "Research Mode", desc: "Browser and intelligence tools", icon: Globe2 },
+  { name: "Audio Studio", desc: "Recording and production", icon: Radio },
+  { name: "Deep Focus", desc: "Distraction-free workspace", icon: LockKeyhole },
+];
+
+function App() {
+  const [page, setPage] = useState<Page>("overview");
+  const [launchingApp, setLaunchingApp] = useState<string | null>(null);
+  const [launcherMessage, setLauncherMessage] = useState<string | null>(null);
+
+  async function launchApp(id: string, name: string) {
+    if (launchingApp) return;
+    setLaunchingApp(id);
+    setLauncherMessage(null);
+
+    try {
+      await invoke("launch_application", { appId: id });
+      setLauncherMessage(`Launch request accepted: ${name}`);
+    } catch (error) {
+      setLauncherMessage(`Unable to launch ${name}: ${String(error)}`);
+    } finally {
+      setLaunchingApp(null);
+    }
+  }
+
+  const [stats, setStats] = useState<SystemStats | null>(null);
+  const [battery, setBattery] = useState<BatteryStats | null>(null);
+  const [batteryError, setBatteryError] = useState(false);
+  const [memoryDiagnostics, setMemoryDiagnostics] =
+    useState<MemoryDiagnostics | null>(null);
+  const [memoryError, setMemoryError] = useState(false);
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refresh() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<SystemStats>("get_system_stats");
+        if (!active) return;
+        setStats(result);
+        setTelemetryError(null);
+        setHistory(prev => [...prev, {
+          time: new Date().toLocaleTimeString(),
+          cpu: result.cpuPercent,
+          memory: result.memoryPercent,
+          download: Number.isFinite(result.networkReceivedBytes / result.sampleSeconds)
+            ? result.networkReceivedBytes / result.sampleSeconds / 1048576
+            : 0,
+          upload: Number.isFinite(result.networkTransmittedBytes / result.sampleSeconds)
+            ? result.networkTransmittedBytes / result.sampleSeconds / 1048576
+            : 0,
+        }].slice(-60));
+      } catch (error) {
+        if (active) setTelemetryError(String(error));
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function refreshBattery() {
+      try {
+        const result = await invoke<BatteryStats>("get_battery_stats");
+        if (active) {
+          setBattery(result);
+          setBatteryError(false);
+        }
+      } catch {
+        if (active) setBatteryError(true);
+      }
+    }
+
+    void refreshBattery();
+    const timer = window.setInterval(() => void refreshBattery(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function refreshMemory() {
+      try {
+        const result = await invoke<MemoryDiagnostics>(
+          "get_memory_diagnostics"
+        );
+        if (active) {
+          setMemoryDiagnostics(result);
+          setMemoryError(false);
+        }
+      } catch {
+        if (active) setMemoryError(true);
+      }
+    }
+
+    void refreshMemory();
+    const timer = window.setInterval(
+      () => void refreshMemory(), 15000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [hardware, setHardware] = useState<HardwareInfo | null>(null);
+  const [hardwareError, setHardwareError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refreshHardware() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<HardwareInfo>("get_hardware_info");
+        if (active) {
+          setHardware(result);
+          setHardwareError(false);
+        }
+      } catch {
+        if (active) setHardwareError(true);
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refreshHardware();
+    const timer = window.setInterval(
+      () => void refreshHardware(), 60000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [adapters, setAdapters] = useState<NetworkAdapter[]>([]);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let busy = false;
+
+    async function refreshInventory() {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await invoke<NetworkAdapter[]>(
+          "get_network_inventory"
+        );
+        if (active) {
+          setAdapters(result);
+          setInventoryError(null);
+          setInventoryLoaded(true);
+        }
+      } catch (error) {
+        if (active) {
+          setInventoryError(String(error));
+          setInventoryLoaded(true);
+        }
+      } finally {
+        busy = false;
+      }
+    }
+
+    void refreshInventory();
+    const timer = window.setInterval(
+      () => void refreshInventory(), 10000
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [sidebar, setSidebar] = useState(true);
+  const [command, setCommand] = useState("");
+  const [messages, setMessages] = useState<string[]>([]);
+  const [alerts, setAlerts] = useState(false);
+  const [selectedModel, setSelectedModel] = useState("Claude");
+  const [clock] = useState(() => new Date().toLocaleDateString());
+
+  function submitCommand() {
+    const value = command.trim();
+    if (!value) return;
+    setMessages(prev => [
+      `Command received: ${value}`,
+      "Execution unavailable until the AI backend is connected.",
+      ...prev,
+    ].slice(0, 8));
+    setCommand("");
+  }
+
+  const currentTitle =
+    pages.find(item => item.id === page)?.label ?? "Overview";
+
+  return (
+    <div className="aegis-shell">
+      <aside className={`sidebar ${sidebar ? "" : "collapsed"}`}>
+        <div className="brand">
+          <div className="brand-mark"><Shield size={25}/></div>
+          {sidebar && <div>
+            <strong>AEGIS</strong>
+            <small>COMMAND CENTER / 3.0</small>
+          </div>}
+        </div>
+
+        {sidebar && <div className="nav-heading">OPERATIONS</div>}
+        <nav>
+          {pages.map(item => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                className={`nav-item ${page === item.id ? "active" : ""}`}
+                onClick={() => setPage(item.id)}
+                title={item.label}
+              >
+                <Icon size={18}/>
+                {sidebar && <span>{item.label}</span>}
+                {sidebar && page === item.id && <ChevronRight size={14}/>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-bottom">
+          {sidebar && <div className="security-state">
+            <Shield size={17}/>
+            <div><strong>LOCAL MODE</strong><small>External controls disabled</small></div>
+          </div>}
+          <button className="collapse-button" onClick={() => setSidebar(v => !v)}>
+            <Monitor size={17}/>
+            {sidebar && "Toggle sidebar"}
+          </button>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div>
+            <div className="eyebrow">AEGIS / OPERATIONS / {page.toUpperCase()}</div>
+            <h1>{currentTitle}</h1>
+          </div>
+          <div className="top-actions">
+            <span className="mode-label">LOCAL DEVELOPMENT</span>
+            <span className="battery-indicator" title={battery
+              ? `${battery.status} / ${battery.powerSource}`
+              : "Battery connecting"}>
+              <BatteryCharging size={17}/>
+              {battery ? `${battery.percentage}%` : "—"}
+            </span>
+            <button className="icon-button" title="Notifications" onClick={() => setAlerts(v => !v)}>
+              <Bell size={18}/>
+            </button>
+            <div className="avatar">A</div>
+          </div>
+        </header>
+
+        {alerts && <div className="notice">
+          <Bell size={16}/> System notifications will be connected during backend integration.
+        </div>}
+
+        {page === "overview" ? (
+          <>
+            <div className="welcome">
+              <div>
+                <div className="eyebrow"><span className="status-dot"/> SYSTEM INTERFACE INITIALIZED</div>
+                <h2>Welcome to AEGIS.</h2>
+                <p>One command center. Total visibility. Controlled automation.</p>
+              </div>
+              <div className="hero-orbit"><Globe2 size={70} strokeWidth={1}/></div>
+            </div>
+
+            <section className="stats-grid">
+              <Metric icon={Cpu} title="CPU LOAD"
+                value={stats ? stats.cpuPercent.toFixed(1) : "—"}
+                unit="%" detail={stats ? "Live CPU utilization" : "Waiting for sensor"}/>
+              <Metric icon={Database} title="MEMORY"
+                value={stats ? stats.memoryPercent.toFixed(1) : "—"}
+                unit="%" detail={stats
+                  ? `${stats.memoryUsedGb.toFixed(1)} / ${stats.memoryTotalGb.toFixed(1)} GiB`
+                  : "Waiting for sensor"}/>
+              <Metric icon={HardDrive} title="STORAGE"
+                value={stats && stats.diskTotalGb > 0 ? stats.diskPercent.toFixed(1) : "—"}
+                unit="%" detail={stats && stats.diskTotalGb > 0
+                  ? `${stats.diskUsedGb.toFixed(1)} / ${stats.diskTotalGb.toFixed(1)} GiB`
+                  : "Disk unavailable"}/>
+              <Metric icon={Wifi} title="NETWORK"
+                value={stats && stats.sampleSeconds > 0
+                  ? (stats.networkReceivedBytes / stats.sampleSeconds / 1048576).toFixed(2)
+                  : "—"}
+                unit="MiB/s" detail="Received traffic / all interfaces"/>
+            </section>
+
+            <section className="dashboard-grid">
+              <div className="panel wide">
+                <div className="panel-header">
+                  <div><span className="eyebrow">TELEMETRY / LIVE</span><h3>System Activity</h3></div>
+                  <span className="preview-tag">{telemetryError ? "DISCONNECTED" : stats ? "LIVE DATA" : "CONNECTING"}</span>
+                </div>
+                <div className="chart-container">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history}>
+                      <defs>
+                        <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#27d9e9" stopOpacity={0.30}/>
+                          <stop offset="100%" stopColor="#27d9e9" stopOpacity={0}/>
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" hide/>
+                      <YAxis domain={[0,100]} stroke="#587887" fontSize={11} width={34}/>
+                      <Tooltip contentStyle={{background:"#0d1b26",border:"1px solid #2b5361",borderRadius:10}}/>
+                      <Area type="monotone" dataKey="cpu" stroke="#27d9e9" fill="url(#cpuFill)" strokeWidth={2} name="CPU %"/>
+                      <Area type="monotone" dataKey="memory" stroke="#a28aff" fill="none" strokeWidth={2} name="RAM %"/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend"><span>● CPU</span><span>● MEMORY</span></div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div><span className="eyebrow">AI / ROUTING</span><h3>AI Core</h3></div>
+                  <BrainCircuit size={19} className="cyan"/>
+                </div>
+                <div className="model-options">
+                  {["Claude","Ollama"].map(model => (
+                    <button key={model} className={`model-option ${selectedModel===model?"chosen":""}`} onClick={() => setSelectedModel(model)}>
+                      <Bot size={18}/><span>{model}</span>
+                      {selectedModel===model && <Check size={15}/>}
+                    </button>
+                  ))}
+                </div>
+                <div className="offline-state">
+                  <span className="status-dot orange"/>
+                  {selectedModel} integration pending
+                </div>
+                <p className="muted">Model selection is saved for this session. No AI requests are sent yet.</p>
+              </div>
+
+              <div className="panel wide">
+                <div className="panel-header">
+                  <div><span className="eyebrow">APPLICATIONS / LAUNCHPAD</span><h3>Quick Launch</h3></div>
+                  <ArrowUpRight size={18} className="cyan"/>
+                </div>
+                <div className="app-grid">
+                  {applications.map(app => {
+                    const Icon = app.icon;
+                    return <button className="app-tile" key={app.name} onClick={() => void launchApp(app.id, app.name)}>
+                      <Icon size={24}/>
+                      <strong>{app.name}</strong>
+                      <small>{app.detail}</small>
+                      <span className="pending">
+                        {launchingApp === app.id ? "OPENING..." : "LAUNCH"}
+                      </span>
+                    </button>;
+                  })}
+                </div>
+                {launcherMessage && (
+                  <p className="launcher-feedback">{launcherMessage}</p>
+                )}
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <div><span className="eyebrow">WORKSPACE ENGINE</span><h3>Operating Modes</h3></div>
+                  <Zap size={19} className="cyan"/>
+                </div>
+                <div className="workspace-list">
+                  {workspaces.map(space => {
+                    const Icon = space.icon;
+                    return <button key={space.name} onClick={() => setPage("workspaces")}>
+                      <Icon size={18}/>
+                      <span><strong>{space.name}</strong><small>{space.desc}</small></span>
+                      <ChevronRight size={15}/>
+                    </button>;
+                  })}
+                </div>
+              </div>
+            </section>
+
+            <section className="panel command-panel">
+              <div className="panel-header">
+                <div><span className="eyebrow">COMMAND INTERFACE</span><h3>AEGIS Terminal</h3></div>
+                <span className="preview-tag">SAFE PREVIEW</span>
+              </div>
+              <div className="command-row">
+                <Terminal size={20} className="cyan"/>
+                <input value={command} onChange={e=>setCommand(e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter")submitCommand();}}
+                  placeholder="Enter a command or ask AEGIS anything…"/>
+                <button onClick={submitCommand} disabled={!command.trim()} title="Submit command"><Send size={19}/></button>
+              </div>
+              <div className="command-log">
+                {messages.length===0 ? <span>Awaiting input. Command execution is not enabled.</span> :
+                  messages.map((msg,i)=><div key={i}><ChevronRight size={13}/>{msg}</div>)}
+              </div>
+            </section>
+          </>
+        ) : page === "network" ? (
+          <section className="system-details">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">NETWORK / LIVE INTELLIGENCE</span>
+                <h3>Network Operations</h3>
+              </div>
+              <span className="preview-tag">
+                {telemetryError ? "ERROR" :
+                  stats?.networkInterface ? "CONNECTED" : "UNAVAILABLE"}
+              </span>
+            </div>
+
+            <div className="system-grid">
+              <div className="panel">
+                <span className="eyebrow">INBOUND / PRIMARY INTERFACE</span>
+                <h3>Download Speed</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface && stats.sampleSeconds > 0
+                    ? (stats.networkReceivedBytes /
+                        stats.sampleSeconds / 1048576).toFixed(3)
+                    : "—"}
+                  <small> MiB/s</small>
+                </div>
+                <p className="muted">Bytes received per second</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">OUTBOUND / PRIMARY INTERFACE</span>
+                <h3>Upload Speed</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface && stats.sampleSeconds > 0
+                    ? (stats.networkTransmittedBytes /
+                        stats.sampleSeconds / 1048576).toFixed(3)
+                    : "—"}
+                  <small> MiB/s</small>
+                </div>
+                <p className="muted">Bytes transmitted per second</p>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">THROUGHPUT / LIVE HISTORY</span>
+                    <h3>Download and Upload Timeline</h3>
+                  </div>
+                  <span className="preview-tag">2 SEC SAMPLES</span>
+                </div>
+                <div className="system-history-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history.map(point => ({
+                      ...point,
+                      download: point.download * 1024,
+                      upload: point.upload * 1024
+                    }))}>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" stroke="#587887"
+                        fontSize={10} minTickGap={35}/>
+                      <YAxis
+                        domain={[0, "auto"]}
+                        stroke="#587887"
+                        fontSize={11}
+                        width={55}
+                        tickFormatter={(value) => `${value.toFixed(0)}`}
+                      />
+                      <Tooltip
+                        formatter={(value) =>
+                          `${Number(value).toFixed(1)} KiB/s`}
+                        contentStyle={{
+                          background: "#0d1b26",
+                          border: "1px solid #2b5361",
+                          borderRadius: 10
+                        }}
+                      />
+                      <Area type="monotone" dataKey="download"
+                        stroke="#27d9e9" fill="#27d9e9"
+                        fillOpacity={0.13} strokeWidth={2}
+                        name="Download" isAnimationActive={false}/>
+                      <Area type="monotone" dataKey="upload"
+                        stroke="#a28aff" fill="none"
+                        strokeWidth={2} name="Upload"
+                        isAnimationActive={false}/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend">
+                  <span>● DOWNLOAD</span>
+                  <span>● UPLOAD</span>
+                </div>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <span className="eyebrow">ROUTING / INTERFACE STATUS</span>
+                <h3>Primary Network Interface</h3>
+                <div className="detail-number">
+                  {stats?.networkInterface ?? "Unknown"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Interface</span>
+                    <strong>{stats?.networkInterface ?? "Unavailable"}</strong>
+                  </div>
+                  <div>
+                    <span>Source</span>
+                    <strong>macOS default IPv4 route</strong>
+                  </div>
+                  <div>
+                    <span>Polling interval</span>
+                    <strong>2 seconds</strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Speeds represent traffic on the primary interface,
+                  not internet-only traffic. VPN tunnels and other
+                  adapters are not added to these counters.
+                </p>
+                {telemetryError && (
+                  <p className="muted">Telemetry error: {telemetryError}</p>
+                )}
+              </div>
+            </div>
+            <div className="panel network-inventory">
+              <div className="panel-header">
+                <div>
+                  <span className="eyebrow">
+                    NETWORK / ADAPTER INVENTORY
+                  </span>
+                  <h3>Network Interfaces</h3>
+                </div>
+                <span className="preview-tag">
+                  {inventoryLoaded
+                    ? `${adapters.length} INTERFACES`
+                    : "CONNECTING"}
+                </span>
+              </div>
+
+              <p className="muted">
+                Cumulative per-interface traffic counters.
+                These are not instantaneous transfer speeds.
+                Updated every 10 seconds.
+              </p>
+
+              {inventoryError && (
+                <p className="inventory-error">
+                  Unable to retrieve adapters: {inventoryError}
+                </p>
+              )}
+
+              <div className="inventory-scroll">
+                <table className="inventory-table">
+                  <thead>
+                    <tr>
+                      <th>INTERFACE</th>
+                      <th>TYPE</th>
+                      <th>STATE</th>
+                      <th>RECEIVED</th>
+                      <th>TRANSMITTED</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {adapters.map(adapter => (
+                      <tr key={adapter.name}>
+                        <td>
+                          <strong>{adapter.name}</strong>
+                          {adapter.isPrimary && (
+                            <span className="primary-marker">
+                              PRIMARY
+                            </span>
+                          )}
+                        </td>
+                        <td>{adapter.category}</td>
+                        <td>
+                          <span className={
+                            adapter.linkActive === true
+                              ? "inventory-status active"
+                              : "inventory-status"
+                          }>
+                            {adapter.linkActive === true
+                              ? "LINK ACTIVE"
+                              : adapter.linkActive === false
+                                ? "LINK INACTIVE"
+                                : adapter.isUp === true
+                                  ? "UP / LINK UNKNOWN"
+                                  : adapter.isUp === false
+                                    ? "DOWN"
+                                    : "UNKNOWN"}
+                          </span>
+                        </td>
+                        <td>
+                          {(adapter.totalReceivedBytes / 1048576)
+                            .toFixed(1)} MiB
+                        </td>
+                        <td>
+                          {(adapter.totalTransmittedBytes / 1048576)
+                            .toFixed(1)} MiB
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {inventoryLoaded &&
+                adapters.length === 0 &&
+                !inventoryError && (
+                  <p className="muted">
+                    No network interfaces reported.
+                  </p>
+                )}
+            </div>
+          </section>
+        ) : page === "systems" ? (
+          <section className="system-details">
+            <div className="panel-header">
+              <div>
+                <span className="eyebrow">HARDWARE / REAL-TIME MONITORING</span>
+                <h3>Mac System Intelligence</h3>
+              </div>
+              <span className="preview-tag">
+                {telemetryError ? "SENSOR ERROR" : stats ? "LIVE" : "CONNECTING"}
+              </span>
+            </div>
+            {telemetryError && (
+              <div className="notice">Telemetry error: {telemetryError}</div>
+            )}
+            <div className="system-grid">
+              <div className="panel">
+                <span className="eyebrow">PROCESSOR</span>
+                <h3>CPU Utilization</h3>
+                <div className="detail-number">
+                  {stats ? `${stats.cpuPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">Average across logical CPU cores</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">UNIFIED MEMORY</span>
+                <h3>RAM Utilization</h3>
+                <div className="detail-number">
+                  {stats ? `${stats.memoryPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">{stats
+                  ? `${stats.memoryUsedGb.toFixed(2)} of ${stats.memoryTotalGb.toFixed(2)} GiB used`
+                  : "Waiting for sensor"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">INTERNAL STORAGE</span>
+                <h3>Disk Utilization</h3>
+                <div className="detail-number">
+                  {stats && stats.diskTotalGb > 0
+                    ? `${stats.diskPercent.toFixed(1)}%` : "—"}
+                </div>
+                <p className="muted">{stats && stats.diskTotalGb > 0
+                  ? `${stats.diskUsedGb.toFixed(1)} of ${stats.diskTotalGb.toFixed(1)} GiB used`
+                  : "Storage measurement unavailable"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">NETWORK / ALL INTERFACES</span>
+                <h3>Download / Upload</h3>
+                <div className="detail-number">
+                  {stats && stats.sampleSeconds > 0
+                    ? `${(stats.networkReceivedBytes / stats.sampleSeconds / 1048576).toFixed(2)}`
+                    : "—"}
+                  <small> MiB/s ↓</small>
+                </div>
+                <p className="muted">{stats && stats.sampleSeconds > 0
+                  ? `${(stats.networkTransmittedBytes / stats.sampleSeconds / 1048576).toFixed(2)} MiB/s uploaded`
+                  : "Waiting for network sample"}</p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">VIRTUAL MEMORY</span>
+                <h3>Swap Usage</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.swapUsedGb != null
+                    ? memoryDiagnostics.swapUsedGb.toFixed(2)
+                    : "—"}
+                  <small> GiB</small>
+                </div>
+                <p className="muted">
+                  {memoryDiagnostics?.swapTotalGb != null
+                    ? `${memoryDiagnostics.swapTotalGb.toFixed(2)} GiB allocated`
+                    : "Waiting for macOS diagnostics"}
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">MEMORY COMPRESSION</span>
+                <h3>Compressed RAM</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.compressedGb != null
+                    ? memoryDiagnostics.compressedGb.toFixed(2)
+                    : "—"}
+                  <small> GiB</small>
+                </div>
+                <p className="muted">
+                  Physical memory occupied by compressed pages
+                </p>
+              </div>
+
+              <div className="panel memory-free-panel">
+                <span className="eyebrow">MACOS MEMORY DIAGNOSTICS</span>
+                <h3>System-Wide Memory Free Estimate</h3>
+                <div className="detail-number">
+                  {memoryDiagnostics?.freePercentage != null
+                    ? `${memoryDiagnostics.freePercentage.toFixed(0)}%`
+                    : "—"}
+                </div>
+                <div className="battery-track">
+                  <div style={{
+                    width: `${Math.max(0, Math.min(100,
+                      memoryDiagnostics?.freePercentage ?? 0))}%`
+                  }}/>
+                </div>
+                <p className="muted">
+                  Reported by macOS memory_pressure; not the
+                  percentage of physically unused RAM.
+                </p>
+                {memoryError && (
+                  <p className="muted">
+                    Unable to retrieve memory diagnostics.
+                  </p>
+                )}
+              </div>
+
+
+              <div className="panel cpu-cores-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">PROCESSOR / PER-CORE MONITORING</span>
+                    <h3>CPU Core Activity</h3>
+                  </div>
+                  <span className="preview-tag">
+                    {stats?.cpuCores ? `${stats.cpuCores.length} CORES` : "CONNECTING"}
+                  </span>
+                </div>
+                <div className="core-grid">
+                  {stats?.cpuCores.map((load, index) => (
+                    <div className="core-item" key={index}>
+                      <div className="core-label">
+                        <span>Core {index + 1}</span>
+                        <strong>{load.toFixed(1)}%</strong>
+                      </div>
+                      <div className="core-track">
+                        <div style={{
+                          width: `${Math.max(0, Math.min(100, load))}%`
+                        }}/>
+                      </div>
+                    </div>
+                  )) ?? <p className="muted">Waiting for CPU readings...</p>}
+                </div>
+                <p className="muted">
+                  Logical core utilization reported by macOS.
+                  Performance and efficiency core types are not yet identified.
+                </p>
+              </div>
+
+              <div className="panel cpu-history-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">PERFORMANCE / LIVE HISTORY</span>
+                    <h3>CPU and Memory Timeline</h3>
+                  </div>
+                  <span className="preview-tag">2 SEC SAMPLES</span>
+                </div>
+                <div className="system-history-chart">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={history}>
+                      <CartesianGrid stroke="#203342" vertical={false}/>
+                      <XAxis dataKey="time" stroke="#587887"
+                        fontSize={10} minTickGap={35}/>
+                      <YAxis domain={[0,100]} stroke="#587887"
+                        fontSize={11} width={36}/>
+                      <Tooltip contentStyle={{
+                        background:"#0d1b26",
+                        border:"1px solid #2b5361",
+                        borderRadius:10
+                      }}/>
+                      <Area type="monotone" dataKey="cpu"
+                        stroke="#27d9e9" fill="#27d9e9"
+                        fillOpacity={0.1} strokeWidth={2}
+                        name="CPU %" isAnimationActive={false}/>
+                      <Area type="monotone" dataKey="memory"
+                        stroke="#a28aff" fill="none"
+                        strokeWidth={2} name="RAM %"
+                        isAnimationActive={false}/>
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="chart-legend">
+                  <span>● CPU LOAD</span>
+                  <span>● RAM UTILIZATION</span>
+                </div>
+                <p className="muted">
+                  Most recent 60 samples, approximately 2 minutes.
+                  History resets when the application restarts.
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">APPLE SILICON / HARDWARE</span>
+                <h3>Processor Identity</h3>
+                <div className="detail-number">
+                  {hardware?.processor ?? "—"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Performance cores</span>
+                    <strong>{hardware?.performanceCores ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <span>Efficiency cores</span>
+                    <strong>{hardware?.efficiencyCores ?? "—"}</strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Core cluster counts reported by macOS.
+                </p>
+              </div>
+
+              <div className="panel">
+                <span className="eyebrow">BATTERY / LONG-TERM CONDITION</span>
+                <h3>Battery Health</h3>
+                <div className="detail-number">
+                  {hardware?.estimatedBatteryHealthPercent != null
+                    ? `${hardware.estimatedBatteryHealthPercent.toFixed(1)}%`
+                    : "—"}
+                </div>
+                <div className="hardware-facts">
+                  <div>
+                    <span>Cycle count</span>
+                    <strong>{hardware?.cycleCount ?? "—"}</strong>
+                  </div>
+                  <div>
+                    <span>Maximum capacity</span>
+                    <strong>
+                      {hardware?.maximumCapacityMah != null
+                        ? `${hardware.maximumCapacityMah} mAh` : "—"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Design capacity</span>
+                    <strong>
+                      {hardware?.designCapacityMah != null
+                        ? `${hardware.designCapacityMah} mAh` : "—"}
+                    </strong>
+                  </div>
+                </div>
+                <p className="muted">
+                  Estimated from reported maximum and design capacities;
+                  may differ from Apple's official Battery Health reading.
+                </p>
+                {hardwareError && (
+                  <p className="muted">Hardware diagnostics unavailable.</p>
+                )}
+              </div>
+
+              <div className="panel battery-panel">
+                <div className="panel-header">
+                  <div>
+                    <span className="eyebrow">POWER MANAGEMENT</span>
+                    <h3>MacBook Battery</h3>
+                  </div>
+                  <BatteryCharging size={24} className="cyan"/>
+                </div>
+                <div className="detail-number">
+                  {battery ? `${battery.percentage}%` : "—"}
+                </div>
+                <div className="battery-track">
+                  <div style={{width: `${battery?.percentage ?? 0}%`}}/>
+                </div>
+                <p className="muted">
+                  {battery
+                    ? `${battery.status} • ${battery.powerSource}`
+                    : batteryError ? "Battery unavailable" : "Connecting to macOS"}
+                </p>
+                {battery?.timeRemaining && (
+                  <p className="muted">Estimated remaining: {battery.timeRemaining}</p>
+                )}
+              </div>
+            </div>
+            <p className="muted">
+              CPU, RAM, disk, and network refresh every 2 seconds.
+              Battery and advanced memory diagnostics refresh every 15 seconds.
+              Battery time is an estimate supplied by macOS.
+            </p>
+          </section>
+        ) : (
+          <section className="module-page">
+            <div className="module-icon">{page==="ai"?<BrainCircuit size={42}/>:<Zap size={42}/>}</div>
+            <span className="eyebrow">MODULE / {page.toUpperCase()}</span>
+            <h2>{currentTitle}</h2>
+            <p>This module's navigation is functional. Live services, settings, and macOS integrations will be added in the next build phases.</p>
+            {page==="workspaces" && <div className="workspace-preview">
+              {workspaces.map(w=><div key={w.name}><strong>{w.name}</strong><span>{w.desc}</span></div>)}
+            </div>}
+            <button className="primary-button" onClick={()=>setPage("overview")}>Return to Overview <ChevronRight size={16}/></button>
+          </section>
+        )}
+
+        <footer className="footer">
+          <span><span className="status-dot"/> AEGIS UI ONLINE</span>
+          <span><Clock3 size={13}/> {clock}</span>
+          <span><LockKeyhole size={13}/> LOCAL INTERFACE</span>
+          <span>v0.1.0 / DEVELOPMENT</span>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+function Metric({icon:Icon,title,value,unit,detail}:{
+  icon:typeof Cpu;title:string;value:string;unit:string;detail:string;
+}) {
+  return <div className="metric">
+    <div className="metric-top"><span>{title}</span><Icon size={18}/></div>
+    <div className="metric-value">{value}<small>{unit}</small></div>
+    <div className="metric-detail"><span className={`status-dot ${value === "—" ? "orange" : ""}`}/>{detail}</div>
+  </div>;
+}
+
+export default App;

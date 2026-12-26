@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>AEGISFixture</string>
+<key>CFBundleIdentifier</key><string>com.aegis.computer-use-capture-recovery.dev</string>
+<key>CFBundleName</key><string>AEGIS Capture Recovery</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSScreenCaptureUsageDescription</key><string>Capture only the AEGIS test fixture window for an explicitly started local automation test.</string>
+</dict></plist>
